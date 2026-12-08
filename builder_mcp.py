@@ -1,5 +1,4 @@
 """Builder-facing MCP tools. Each invocation owns an isolated run database."""
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -7,6 +6,7 @@ from mcp.server.fastmcp import FastMCP
 
 from app import validate
 from engine import Engine
+import strict_json
 
 mcp = FastMCP("PVA 검증", host="0.0.0.0", port=8000, stateless_http=True, json_response=True)
 
@@ -56,8 +56,8 @@ def verify_record_reader(fields_json: str, cases_json: str) -> dict:
 
 def parse_json(text: str, argument: str):
     try:
-        return json.loads(text)
-    except json.JSONDecodeError as exc:
+        return strict_json.loads(text)
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"{argument}에 올바른 JSON 문자열을 입력해 주세요.") from exc
 
 

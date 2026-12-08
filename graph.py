@@ -1,8 +1,8 @@
 """Bounded artifact review jobs for the orchestration engine."""
-import json
 import math
 import re
 
+import strict_json
 import workers
 
 
@@ -120,13 +120,6 @@ def dependencies(payload, task_id):
     return [f"review:{dep}" for dep in criterion.get("deps", [])]
 
 
-def _finite_float(value):
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("JSON 숫자는 유한해야 합니다.")
-    return number
-
-
 def _evidence(body, criterion):
     check = criterion["check"]
     expected = criterion["expected"]
@@ -134,7 +127,7 @@ def _evidence(body, criterion):
     error = None
     if check == "json_field":
         try:
-            actual = json.loads(body, parse_float=_finite_float, parse_constant=_finite_float)
+            actual = strict_json.loads(body)
             for part in criterion["path"]:
                 if not isinstance(actual, dict) or part not in actual:
                     raise KeyError(part)

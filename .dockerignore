@@ -5,3 +5,4 @@
 !graph.py
 !workers.py
 !builder_mcp.py
+!strict_json.py

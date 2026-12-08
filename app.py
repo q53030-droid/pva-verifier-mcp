@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import re
+import strict_json
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -127,9 +128,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             raise InputError(415, "Content-Type은 application/json이어야 합니다.")
         try:
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
-            json.dumps(data, allow_nan=False)
-            return data
+            return strict_json.loads(self.rfile.read(length).decode("utf-8"))
         except (ValueError, RecursionError):
             raise InputError(400, "JSON 형식을 확인하세요.")
 

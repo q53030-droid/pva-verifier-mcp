@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 import urllib.request
 
+import strict_json
+
 ROLES = {"requirements", "compatibility", "legacy_qa"}
 SOURCES = {
     "simple": "Greeting text changes from Hello to Welcome. Record reader unchanged.",
@@ -53,10 +55,9 @@ def _output_schema(job, data):
 
 
 def _decode_answer(raw):
-    result = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
+    result = strict_json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
     if not isinstance(result, dict):
         raise ValueError("모델 응답은 객체여야 합니다.")
-    json.dumps(result, allow_nan=False)
     return result
 
 
