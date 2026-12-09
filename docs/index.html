@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="ko" data-theme="warehouse">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>밀어서 맞추기</title>
+<style>
+:root{color-scheme:light;--page:#eeeade;--panel:#fffdf6;--ink:#242517;--muted:#58584a;--line:#d5d0bc;--accent:#313f29;--on:#fffdf6;--floor:#d9d3bf;--field:#bbb39a;--wall:#666451;--wall-edge:#353728;--box:#d08342;--box-edge:#783b17;--goal:#577450;--player:#f8e8a0}
+[data-theme=orbit]{color-scheme:dark;--page:#121529;--panel:#1f233c;--ink:#f1f1fd;--muted:#c9c9dd;--line:#434965;--accent:#b6c9fe;--on:#151f36;--floor:#313a60;--field:#495276;--wall:#5e6794;--wall-edge:#292e4d;--box:#edaf71;--box-edge:#93552d;--goal:#94daba;--player:#c7d7ff}
+[data-theme=garden]{--page:#e3ebdf;--panel:#f7fbef;--ink:#263a27;--muted:#425c45;--line:#bccdb5;--accent:#345f44;--on:#fffef6;--floor:#cbd9b4;--field:#9fae84;--wall:#60755c;--wall-edge:#3c5340;--box:#ecb768;--box-edge:#8b5631;--goal:#597946;--player:#fff7bf}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,"Malgun Gothic",sans-serif}main{max-width:980px;margin:auto;padding:clamp(16px,4vw,52px)}header{border-bottom:1px solid var(--line);margin-bottom:24px;padding-bottom:16px}h1{font-size:clamp(26px,5vw,48px);line-height:1.1;margin:0 0 8px;overflow-wrap:anywhere}p{margin:0;color:var(--muted)}.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(204px,250px);gap:20px;align-items:start}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:clamp(14px,3vw,24px)}.board-wrap{display:flex;justify-content:center}.board{display:grid;grid-template-columns:repeat(var(--columns),minmax(0,1fr));gap:2px;background:var(--field);border:3px solid var(--field);border-radius:9px;overflow:hidden;width:min(100%,490px);touch-action:manipulation}.cell{aspect-ratio:1;display:grid;place-items:center;position:relative;border-radius:2px;background:var(--floor);min-width:0}.wall{background:var(--wall);box-shadow:inset 0 -4px var(--wall-edge)}.target::before{content:"";width:40%;aspect-ratio:1;border:2px dashed var(--goal);border-radius:50%;position:absolute}.crate::before{content:"";position:absolute;width:66%;height:66%;border:solid var(--box-edge);border-width:1px 2px 3px 1px;border-radius:5px;background:var(--box)}.crate::after{content:"";position:absolute;width:40%;height:1px;background:var(--box-edge);transform:rotate(-42deg)}.crate.target::before{background:var(--goal);border-color:var(--wall-edge)}.crate.target::after{background:var(--player)}.robot::after{content:"";position:absolute;width:62%;height:62%;border-radius:35%;background:var(--player);border:2px solid var(--wall-edge);box-shadow:inset 0 -3px #0002}.robot span{z-index:1;color:#293125;font-size:clamp(9px,2vw,16px);line-height:1;font-weight:800;transform:translateY(-9%)}.legend{margin-top:12px;font-size:13px}.counts{display:flex;gap:17px;border-bottom:1px solid var(--line);padding-bottom:10px;margin:14px 0}.counts span{color:var(--muted);font-size:14px}.counts strong{display:block;color:var(--ink);font-size:25px;font-variant-numeric:tabular-nums}label{font-weight:700}select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:40px}select{width:100%;margin-top:5px}button{cursor:pointer;touch-action:manipulation}button:disabled{cursor:default;opacity:.55}button:focus-visible,select:focus-visible{outline:3px solid var(--goal);outline-offset:2px}.row{display:flex;gap:6px;margin-top:8px}.row button{flex:1}.primary{background:var(--accent);color:var(--on);font-weight:700}.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:13px}.pad button:first-child{grid-column:2}.pad button:nth-child(2){grid-column:1}.pad button{font-size:19px;font-weight:700}.status{min-height:3em;color:var(--ink);font-weight:600}.controls-hint{margin-top:9px;font-size:13px}
+@media(max-width:690px){.layout{grid-template-columns:1fr}.board{width:min(100%,405px)}main{padding-bottom:24px}}
+</style>
+</head>
+<body>
+<main>
+ <header>
+  <h1 id="game-title">밀어서 맞추기</h1>
+  <p>상자를 한 칸씩 밀어 모든 상자를 목표 칸에 올려보세요.</p>
+ </header>
+ <div id="game-layout" class="layout">
+  <section class="panel" aria-label="퍼즐 보드">
+   <div class="board-wrap">
+    <div id="board" class="board" role="img" aria-label="퍼즐 보드"></div>
+   </div>
+   <p class="legend">눈이 있는 조각은 플레이어, 사선 조각은 상자, 점선 원은 목표 칸입니다.</p>
+  </section>
+  <section class="panel" aria-label="게임 조작">
+   <label for="level-select">레벨</label>
+   <select id="level-select"></select>
+   <div class="row">
+    <button id="previous" type="button">이전</button>
+    <button id="next" type="button">다음</button>
+   </div>
+   <div class="counts"><span>이동 <strong id="step-count">0</strong></span><span>밀기 <strong id="push-count">0</strong></span></div>
+   <p id="status" class="status" role="status"></p>
+   <div class="row">
+    <button id="undo" type="button">되돌리기</button>
+    <button id="restart" type="button">처음부터</button>
+   </div>
+   <div class="row"><button id="replay" class="primary" type="button">해법 보기</button></div>
+   <div class="pad" role="group" aria-label="방향 조작">
+    <button type="button" data-move="U" aria-label="위로 이동">↑</button>
+    <button type="button" data-move="L" aria-label="왼쪽으로 이동">←</button>
+    <button type="button" data-move="D" aria-label="아래로 이동">↓</button>
+    <button type="button" data-move="R" aria-label="오른쪽으로 이동">→</button>
+   </div>
+   <p class="controls-hint">방향키 또는 WASD로 이동할 수 있어요.</p>
+  </section>
+ </div>
+ <p id="game-error" role="alert" hidden></p>
+</main>
+<script type="application/json" id="puzzle-data">{"title":"\uada4\ub3c4 \uc815\ube44\ubc18","difficulty":"progressive","seed":42,"theme":"orbit","levels":[{"name":"\ub808\ubca8 1 \u00b7 \uc785\ubb38","difficulty":"easy","rows":["######","#    #","#  $ #","# . @#","#    #","######"],"attempts":12,"solution":"ULULD","pushes":2,"states":38},{"name":"\ub808\ubca8 2 \u00b7 \ud45c\uc900","difficulty":"standard","rows":["#######","#     #","# @.# #","##.   #","# $$# #","#     #","#######"],"attempts":5,"solution":"DRRRDDLLUUDDLU","pushes":3,"states":77},{"name":"\ub808\ubca8 3 \u00b7 \ub3c4\uc804","difficulty":"hard","rows":["########","# @    #","#  .   #","#    . #","#  $ $ #","# $  . #","#      #","########"],"attempts":4,"solution":"DDDLDRRUUDDDRRUULLDR","pushes":6,"states":12471}]}</script>
+<script>
+(() => {
+ const element = id => document.getElementById(id);
+ function readBuild() {
+  if (!location.hash.startsWith('#game=')) {
+   return JSON.parse(element('puzzle-data').textContent);
+  }
+  const encoded = location.hash.slice('#game='.length);
+  if (encoded.length > 50000 || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
+   throw new Error('Invalid shared payload');
+  }
+  const base64 = encoded.replaceAll('-', '+').replaceAll('_', '/');
+  const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+  const shared = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
+  if (!shared || typeof shared.title !== 'string' || !shared.title.trim() || shared.title.length > 120
+      || !['warehouse', 'orbit', 'garden'].includes(shared.theme)
+      || !Array.isArray(shared.levels) || shared.levels.length < 1 || shared.levels.length > 12
+      || !shared.levels.every(validLevel)) {
+   throw new Error('Invalid shared game');
+  }
+  return shared;
+ }
+
+ function validLevel(level) {
+  if (!level || typeof level.name !== 'string' || !level.name.trim() || level.name.length > 100
+      || !Array.isArray(level.rows) || level.rows.length < 3 || level.rows.length > 30
+      || !level.rows.every(row => typeof row === 'string' && row.length <= 30 && /^[# @$.+*]+$/.test(row))
+      || typeof level.solution !== 'string' || level.solution.length > 5000 || !/^[UDLR]+$/.test(level.solution)) {
+   return false;
+  }
+  const tiles = level.rows.join('');
+  const boxes = (tiles.match(/[$*]/g) || []).length;
+  const targets = (tiles.match(/[.+*]/g) || []).length;
+  return (tiles.match(/[@+]/g) || []).length === 1 && boxes > 0 && boxes === targets;
+ }
+
+ let build;
+ try {
+  build = readBuild();
+ } catch {
+  element('game-layout').hidden = true;
+  element('game-layout').style.display = 'none';
+  const error = element('game-error');
+  error.textContent = '게임 링크를 읽을 수 없습니다. 주소 전체를 복사했는지 확인해 주세요.';
+  error.hidden = false;
+  return;
+ }
+ const levels = build.levels;
+ const board = element('board');
+ const select = element('level-select');
+ const replayButton = element('replay');
+ const direction = {U: [0, -1], D: [0, 1], L: [-1, 0], R: [1, 0]};
+ const keys = {arrowup: 'U', w: 'U', arrowdown: 'D', s: 'D', arrowleft: 'L', a: 'L', arrowright: 'R', d: 'R'};
+ const themes = {warehouse: '창고', orbit: '우주 정거장', garden: '정원'};
+ const difficulty = {easy: '쉬움', standard: '보통', hard: '어려움'};
+ const theme = Object.hasOwn(themes, build.theme) ? build.theme : 'warehouse';
+ document.documentElement.dataset.theme = theme;
+ element('game-title').textContent = build.title;
+ document.title = build.title;
+ let levelIndex, cells, walls, goals, width, height, current, history;
+ let replayTimer;
+
+ function positionAfter(position, move) {
+  const [dx, dy] = direction[move];
+  const x = position % width + dx;
+  const y = Math.floor(position / width) + dy;
+  return x < 0 || x >= width || y < 0 || y >= height ? -1 : y * width + x;
+ }
+
+ function goalCount() {
+  return [...current.boxes].filter(position => goals.has(position)).length;
+ }
+
+ function solved() {
+  return current.boxes.size > 0 && goalCount() === current.boxes.size;
+ }
+
+ function draw(message) {
+  cells.forEach((cell, index) => {
+   const robot = index === current.player;
+   cell.classList.toggle('robot', robot);
+   cell.classList.toggle('crate', current.boxes.has(index));
+   if (robot && !cell.firstChild) {
+    const eyes = document.createElement('span');
+    eyes.textContent = '••';
+    cell.append(eyes);
+   } else if (!robot && cell.firstChild) {
+    cell.replaceChildren();
+   }
+  });
+  const x = current.player % width + 1;
+  const y = Math.floor(current.player / width) + 1;
+  board.setAttribute('aria-label', `${width}열 ${height}행 퍼즐. 플레이어 ${x}열 ${y}행. 목표에 놓인 상자 ${goalCount()}개.`);
+  element('step-count').textContent = history.length;
+  element('push-count').textContent = current.pushes;
+  element('undo').disabled = history.length === 0;
+  element('previous').disabled = levelIndex === 0;
+  element('next').disabled = levelIndex === levels.length - 1;
+  element('status').textContent = message || (solved()
+   ? '해결했어요. 모든 상자가 목표 칸에 있습니다.'
+   : `목표 칸에 놓인 상자 ${goalCount()} / ${current.boxes.size}`);
+ }
+
+ function stopReplay() {
+  clearTimeout(replayTimer);
+  replayTimer = undefined;
+  replayButton.textContent = '해법 보기';
+ }
+
+ function load(index) {
+  stopReplay();
+  levelIndex = index;
+  select.value = String(index);
+  const {rows} = levels[index];
+  height = rows.length;
+  width = Math.max(...rows.map(row => row.length));
+  walls = new Set();
+  goals = new Set();
+  history = [];
+  current = {player: -1, boxes: new Set(), pushes: 0};
+  cells = [];
+  const layout = document.createDocumentFragment();
+  rows.forEach((row, y) => {
+   for (let x = 0; x < width; x++) {
+    const index = y * width + x;
+    const tile = row[x] ?? '#';
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    if (tile === '#') {
+     walls.add(index);
+     cell.classList.add('wall');
+    }
+    if ('.+*'.includes(tile)) {
+     goals.add(index);
+     cell.classList.add('target');
+    }
+    if ('$*'.includes(tile)) current.boxes.add(index);
+    if ('@+'.includes(tile)) current.player = index;
+    cells.push(cell);
+    layout.append(cell);
+   }
+  });
+  board.style.setProperty('--columns', width);
+  board.replaceChildren(layout);
+  draw();
+ }
+
+ function movePlayer(move, message) {
+  if (solved()) return false;
+  const target = positionAfter(current.player, move);
+  if (target < 0 || walls.has(target)) return false;
+  const boxes = new Set(current.boxes);
+  let pushes = current.pushes;
+  if (boxes.has(target)) {
+   const destination = positionAfter(target, move);
+   if (destination < 0 || walls.has(destination) || boxes.has(destination)) return false;
+   boxes.delete(target);
+   boxes.add(destination);
+   pushes++;
+  }
+  history.push(current);
+  current = {player: target, boxes, pushes};
+  draw(message);
+  return true;
+ }
+
+ function manualMove(move) {
+  const interrupted = replayTimer !== undefined;
+  stopReplay();
+  if (!movePlayer(move) && interrupted) draw();
+ }
+
+ function replay() {
+  if (replayTimer !== undefined) {
+   stopReplay();
+   draw();
+   return;
+  }
+  const solution = levels[levelIndex].solution;
+  load(levelIndex);
+  replayButton.textContent = '해법 멈추기';
+  let index = 0;
+  function tick() {
+   const move = solution[index++];
+   if (!Object.hasOwn(direction, move) || !movePlayer(move, `해법 재생 중 ${index} / ${solution.length}`)) {
+    stopReplay();
+    draw('저장된 해법을 재생할 수 없습니다.');
+    return;
+   }
+   if (index === solution.length || solved()) {
+    stopReplay();
+    draw(solved() ? '해법을 재생해 모든 상자를 목표에 놓았습니다.' : '저장된 해법이 퍼즐을 해결하지 못했습니다.');
+    return;
+   }
+   replayTimer = setTimeout(tick, 180);
+  }
+  replayTimer = setTimeout(tick, 180);
+ }
+
+ levels.forEach((level, index) => {
+  const option = document.createElement('option');
+  option.value = String(index);
+  option.textContent = `${index + 1}. ${level.name}`;
+  select.append(option);
+ });
+ select.addEventListener('change', () => load(Number(select.value)));
+ element('previous').addEventListener('click', () => load(levelIndex - 1));
+ element('next').addEventListener('click', () => load(levelIndex + 1));
+ element('restart').addEventListener('click', () => load(levelIndex));
+ element('undo').addEventListener('click', () => {
+  stopReplay();
+  if (history.length) current = history.pop();
+  draw();
+ });
+ replayButton.addEventListener('click', replay);
+ document.querySelectorAll('[data-move]').forEach(button => {
+  button.addEventListener('click', () => manualMove(button.dataset.move));
+ });
+ document.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.metaKey || event.altKey
+      || event.target.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+  const move = keys[event.key.toLowerCase()];
+  if (!move) return;
+  event.preventDefault();
+  manualMove(move);
+ });
+ board.title = difficulty[build.difficulty] ? `${themes[theme]} · ${difficulty[build.difficulty]}` : themes[theme];
+ load(0);
+})();
+</script>
+</body>
+</html>
