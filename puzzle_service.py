@@ -31,8 +31,14 @@ def builder_delivery(build):
     player_url = os.environ.get("PVA_PLAYER_URL", "").strip()
     try:
         parsed_url = urlsplit(player_url)
-        hosted = (parsed_url.scheme == "https" and bool(parsed_url.hostname)
-                  and parsed_url.username is None and not parsed_url.fragment)
+        # A deployment setting is copied into a public chat response. It must be
+        # a reusable page address, never a signed URL or a URL with credentials.
+        hosted = (
+            parsed_url.scheme == "https" and bool(parsed_url.hostname)
+            and parsed_url.username is None and parsed_url.port != 0
+            and not any(char in player_url for char in "?#\\")
+            and not any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in player_url)
+        )
     except ValueError:
         hosted = False
     delivery = {

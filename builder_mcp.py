@@ -2,40 +2,126 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from starlette.middleware.base import BaseHTTPMiddleware
+from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
+from mcp.types import ToolAnnotations
+from pydantic import Field
+from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import InputError, validate
 from engine import Engine
 import strict_json
+from puzzle_build import DIFFICULTIES, THEMES
 from puzzle_service import builder_delivery, produce_game
 
 
-async def _private_protocol_error(request, call_next):
-    response = await call_next(request)
-    if response.status_code == 400 and "application/json" in response.headers.get("content-type", ""):
-        # The SDK's outer request validation error can include its original input.
-        body = b"".join([chunk async for chunk in response.body_iterator])
-        messages = {-32700: "parse_error", -32600: "invalid_request", -32602: "invalid_params"}
-        try:
-            code = json.loads(body)["error"]["code"]
-            message = messages[code]
-        except (ValueError, KeyError, TypeError):
-            code, message = -32600, "invalid_request"
-        return JSONResponse({
-            "jsonrpc": "2.0",
-            "id": "server-error",
-            "error": {"code": code, "message": message},
-        }, status_code=400)
-    return response
+def _request_id(body):
+    try:
+        envelope = json.loads(body)
+        if (not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0"
+                or "method" not in envelope or "result" in envelope or "error" in envelope):
+            return None
+        identifier = envelope.get("id")
+        if type(identifier) is str:
+            identifier.encode("utf-8")
+            return identifier
+        if type(identifier) is int:
+            return identifier
+    except (ValueError, RecursionError):
+        # Malformed JSON and strings that cannot be serialized as UTF-8 have no usable ID.
+        return None
+    return None
+
+
+_MAX_ERROR_BYTES = 64 * 1024
+_ERROR_MESSAGES = {-32700: "parse_error", -32600: "invalid_request", -32602: "invalid_params"}
+
+
+def _redacted_error(error_body, request_body):
+    try:
+        code = json.loads(error_body)["error"]["code"]
+        message = _ERROR_MESSAGES[code]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        code, message = -32600, "invalid_request"
+    return JSONResponse({
+        "jsonrpc": "2.0",
+        "id": _request_id(request_body) if request_body is not None and code != -32700 else None,
+        "error": {"code": code, "message": message},
+    }, status_code=400)
+
+
+def _private_protocol_error(app: ASGIApp) -> ASGIApp:
+    async def middleware(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"].rstrip("/") != "/mcp":
+            await app(scope, receive, send)
+            return
+
+        body: bytes | bytearray | None = b"" if scope["method"] == "POST" else None
+        body_complete = False
+        redact_response = False
+        error_body: bytearray | None = bytearray()
+
+        async def receive_with_id_capture() -> Message:
+            nonlocal body, body_complete
+            message = await receive()
+            if body is not None and message["type"] == "http.request":
+                chunk = message.get("body", b"")
+                body_complete = not message.get("more_body", False)
+                if len(body) + len(chunk) > DEFAULT_MAX_REQUEST_BODY_SIZE:
+                    body = None
+                elif not body and body_complete:
+                    body = chunk
+                else:
+                    if isinstance(body, bytes):
+                        body = bytearray(body)
+                    body.extend(chunk)
+            return message
+
+        async def send_redacted_error(message: Message) -> None:
+            nonlocal body, redact_response, error_body
+            if message["type"] == "http.response.start":
+                content_type = Headers(raw=message["headers"]).get("content-type", "").partition(";")[0].strip().lower()
+                redact_response = message["status"] == 400 and content_type == "application/json"
+                if not redact_response:
+                    body = None
+            if not redact_response:
+                await send(message)
+                return
+            if message["type"] == "http.response.body":
+                # The SDK's outer error may contain original input. Forward only the code.
+                chunk = message.get("body", b"")
+                if error_body is not None:
+                    if len(error_body) + len(chunk) > _MAX_ERROR_BYTES:
+                        error_body = None
+                    else:
+                        error_body.extend(chunk)
+                if not message.get("more_body", False):
+                    response = _redacted_error(error_body, body if body_complete else None)
+                    await response(scope, receive, send)
+
+        # Observe only bytes the SDK chooses to read. Requests above the limit still reach it.
+        await app(scope, receive_with_id_capture, send_redacted_error)
+
+    return middleware
 
 
 class BuilderMCP(FastMCP):
+    async def list_tools(self):
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.inputSchema = {**tool.inputSchema, "additionalProperties": False}
+        return tools
+
     async def call_tool(self, name, arguments):
+        # FastMCP's argument model otherwise ignores unknown keys before calling the tool.
+        tool = next((tool for tool in await self.list_tools() if tool.name == name), None)
+        if tool is not None and arguments.keys() - tool.inputSchema["properties"].keys():
+            raise ToolError("tool_call_failed")
         try:
             return await super().call_tool(name, arguments)
         except ToolError:
@@ -43,11 +129,12 @@ class BuilderMCP(FastMCP):
 
     def streamable_http_app(self):
         app = super().streamable_http_app()
-        app.add_middleware(BaseHTTPMiddleware, dispatch=_private_protocol_error)
+        app.add_middleware(_private_protocol_error)
         return app
 
 
 mcp = BuilderMCP("PVA 검증", host="0.0.0.0", port=8000, stateless_http=True, json_response=True)
+READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
 
 class Finding(TypedDict):
@@ -187,15 +274,26 @@ def evaluate(payload):
             "tasks": [_task(task, clean) for task in result["tasks"]]}
 
 
-@mcp.tool(structured_output=False)
-def verify_artifacts(goal: str, artifacts_json: str, criteria_json: str) -> VerificationResult:
-    """자료와 검증 기준을 비교하는 도구. 결과는 decision, status, tasks 객체다.
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+def verify_artifacts(
+    goal: Annotated[str, Field(description="자료에서 확인할 목표.")],
+    artifacts_json: Annotated[str, Field(
+        description="자료 키와 본문을 담은 JSON 객체 문자열.",
+        examples=['{"notice":"준비물은 멀티탭입니다."}'],
+    )],
+    criteria_json: Annotated[str, Field(
+        description=(
+            "검증 기준의 JSON 배열 문자열. id, description, artifact, check, expected가 필수다. "
+            "check는 contains, exact, json_field 중 하나다. json_field의 path는 문자열 배열이다. "
+            "선택 필드인 deps는 선행 기준 ID 배열이다."
+        ),
+        examples=['[{"id":"equipment","description":"멀티탭 확인","artifact":"notice",'
+                  '"check":"contains","expected":"멀티탭"}]'],
+    )],
+) -> VerificationResult:
+    """자료와 검증 기준을 비교하고 판정과 근거의 위치를 반환한다.
 
-    artifacts_json은 자료 키와 본문을 담은 JSON 객체 문자열이다.
-    criteria_json은 id, description, artifact, check, expected를 가진 기준의 JSON 배열 문자열이다.
-    check는 contains, exact, json_field 중 하나다. json_field에는 path 문자열 배열을 넣는다.
-    deps는 선택 항목인 선행 기준 ID 배열이다. 증거의 기준과 자료 번호는 입력 순서의 1부터 시작한다.
-    문자열 일치 범위는 0부터 시작하고 끝 위치는 포함하지 않는다. JSON 경로는 깊이로 표시된다.
+    기준·자료 번호는 1부터 센다. contains 문자 범위는 0부터 세며 끝 위치는 포함하지 않는다.
     """
     try:
         return evaluate({
@@ -209,13 +307,20 @@ def verify_artifacts(goal: str, artifacts_json: str, criteria_json: str) -> Veri
         return _invalid_verification()
 
 
-@mcp.tool(structured_output=False)
-def verify_record_reader(fields_json: str, cases_json: str) -> VerificationResult:
-    """레코드 읽기 순서를 사례별로 검사하는 도구. 결과는 decision, status, tasks 객체다.
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+def verify_record_reader(
+    fields_json: Annotated[str, Field(
+        description="읽기 우선순위에 따라 나열한 필드 이름의 JSON 배열 문자열.",
+        examples=['["display_name","name"]'],
+    )],
+    cases_json: Annotated[str, Field(
+        description="각 항목에 record 객체와 expected 문자열이 있는 JSON 배열 문자열.",
+        examples=['[{"record":{"name":"민서"},"expected":"민서"}]'],
+    )],
+) -> VerificationResult:
+    """레코드 읽기 우선순위를 검사하고 사례별 판정과 선택한 필드 번호를 반환한다.
 
-    fields_json은 읽을 필드 이름의 JSON 배열 문자열이다.
-    cases_json은 record 객체와 expected 문자열을 가진 사례의 JSON 배열 문자열이다.
-    증거의 사례 번호와 선택한 필드 번호는 입력 배열 순서의 1부터 시작한다.
+    사례·필드 번호는 입력 순서대로 1부터 센다.
     """
     try:
         return evaluate({
@@ -229,15 +334,31 @@ def verify_record_reader(fields_json: str, cases_json: str) -> VerificationResul
         return _invalid_verification()
 
 
-@mcp.tool(structured_output=False)
-def create_puzzle_game(title: str, difficulty: str = "progressive", level_count: int = 3,
-                       seed: int = 42, theme: str = "warehouse") -> GameResult:
-    """풀이를 검증한 상자 밀기 퍼즐 게임을 생성한다.
-
-    title은 1~60자, level_count는 1~5, seed는 0~2147483647 정수다.
-    difficulty는 progressive/easy/standard/hard, theme은 warehouse/orbit/garden이다.
-    결과는 상태, 레벨별 이동·탐색 통계, 작업 실측 구간, play_url을 담은 객체다.
-    """
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+def create_puzzle_game(
+    title: Annotated[str, Field(
+        description="플레이 화면에 표시할 게임 제목. 링크를 가진 사람에게도 표시된다.",
+        json_schema_extra={"minLength": 1, "maxLength": 60},
+    )],
+    difficulty: Annotated[str, Field(
+        description="레벨 난이도. progressive는 입문부터 도전까지 난이도를 높인다.",
+        json_schema_extra={"enum": ["progressive", *DIFFICULTIES]},
+    )] = "progressive",
+    level_count: Annotated[int, Field(
+        strict=True, description="제작할 레벨 수.",
+        json_schema_extra={"minimum": 1, "maximum": 5},
+    )] = 3,
+    seed: Annotated[int, Field(
+        strict=True, description="같은 퍼즐 구성을 재현하는 시드.",
+        json_schema_extra={"minimum": 0, "maximum": 2_147_483_647},
+    )] = 42,
+    theme: Annotated[str, Field(
+        description="플레이 화면의 테마.",
+        json_schema_extra={"enum": sorted(THEMES)},
+    )] = "warehouse",
+) -> GameResult:
+    """상자 밀기 퍼즐을 생성하고 검증 결과와 플레이 링크를 반환한다."""
+    # The game validator reports invalid_input for domain violations.
     try:
         return builder_delivery(produce_game(title, difficulty, level_count, seed, theme))
     except ValueError:
