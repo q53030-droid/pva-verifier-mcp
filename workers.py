@@ -15,10 +15,15 @@ import strict_json
 ROLES = {"requirements", "compatibility", "legacy_qa"}
 SOURCES = {
     "simple": "Greeting text changes from Hello to Welcome. Record reader unchanged.",
-    "broken": "Profile reader changes from record['name'] to record['display_name'].",
-    "fixed": "Profile reader prefers display_name and falls back to name.",
+    "broken": "Profile reader reads display_name only.",
+    "fixed": "Profile reader reads display_name first and falls back to name only if display_name is absent.",
 }
-REQUIREMENT = "New and existing profiles must retain their display names."
+REQUIREMENT = "Prefer display_name when present, and keep reading older profiles that have only name."
+PROFILE_CASES = (
+    {"record": {"name": "민서"}, "expected": "민서"},
+    {"record": {"display_name": "서윤"}, "expected": "서윤"},
+    {"record": {"display_name": "지우", "name": "옛이름"}, "expected": "지우"},
+)
 
 
 MODEL_DEADLINE = ContextVar("model_deadline", default=None)
@@ -34,6 +39,11 @@ def _output_schema(job, data):
         return {"type":"array","items":item,"minItems":minimum,"maxItems":maximum}
     def obj(fields):
         return {"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
+    if job.startswith("Plan a Sokoban"):
+        return obj({"title":text, "difficulty":choice(["easy","standard","hard","progressive"]),
+                    "theme":choice(["warehouse","orbit","garden"]),
+                    "level_count":{"type":"integer","minimum":1,"maximum":5},
+                    "limits":{"type":"string"}})
     if "Select needed" in job:
         return obj({"roles":array(choice(["requirements","compatibility"]),1,2)})
     if "Decide whether" in job:
@@ -107,6 +117,23 @@ def _model(payload, job, data):
     return _decode_answer(answer)
 
 
+def plan_game(brief):
+    job = ("Plan a Sokoban game from this Korean brief. The deliverable is an offline single-player box-pushing puzzle. "
+           "Return title (1-60 characters, copy any requested title), difficulty (easy/standard/hard/progressive), "
+           "theme (warehouse/orbit/garden), level_count (integer 1-5), and limits "
+           "(short Korean text listing requested features outside these options, empty when all are supported). "
+           "Prefer explicit settings. Use progressive for a difficulty ramp. Default to progressive, warehouse and 3 levels when unspecified.")
+    plan = _model({}, job, {"brief": brief})
+    if (not isinstance(plan, dict) or not isinstance(plan.get("title"), str)
+            or not 1 <= len(plan["title"].strip()) <= 60
+            or plan.get("difficulty") not in ("easy", "standard", "hard", "progressive")
+            or plan.get("theme") not in ("warehouse", "orbit", "garden")
+            or type(plan.get("level_count")) is not int or not 1 <= plan["level_count"] <= 5
+            or not isinstance(plan.get("limits"), str)):
+        raise ValueError("게임 제작 사양을 읽을 수 없습니다.")
+    return {key: plan[key] for key in ("title", "difficulty", "theme", "level_count", "limits")}
+
+
 def validate_custom(p):
     fields, cases = p.get("fields"), p.get("cases")
     if not isinstance(fields, list) or not 1 <= len(fields) <= 8 or any(
@@ -126,7 +153,11 @@ def _input(p):
     if p["sample"] == "custom":
         validate_custom(p)
         return {"goal":p.get("goal",""),"change":{"read_first_present":p["fields"]},"cases":p["cases"],"requirement":"Each submitted case must return its specified expected value."}
-    return {"goal": p.get("goal", ""), "change": SOURCES[p["sample"]], "requirement": REQUIREMENT}
+    sample = p["sample"]
+    facts = {"goal": p.get("goal", ""), "change": SOURCES[sample], "requirement": REQUIREMENT}
+    if sample in ("broken", "fixed"):
+        facts["cases"] = PROFILE_CASES
+    return facts
 
 
 def plan(p):
@@ -158,7 +189,7 @@ def work(role, p, prior):
         raise ValueError("알 수 없는 역할")
     if role == "legacy_qa":
         observations = []
-        cases = p.get("cases") if p["sample"] == "custom" else [{"record":{field:"민서"},"expected":"민서"} for field in ("name","display_name")]
+        cases = facts.get("cases", PROFILE_CASES)
         for case in cases:
             record, expected = case["record"], case["expected"]
             try:
@@ -169,16 +200,31 @@ def work(role, p, prior):
                 passed = False
             observations.append({"input":record,"expected":expected,"actual":actual,"passed":passed})
         ok = all(x["passed"] for x in observations)
-        return {"status":"pass" if ok else "fail","detail":("입력한 레코드 사례 실행" if p["sample"]=="custom" else "이전·현재 형식 읽기 테스트"),"evidence":observations}
+        detail = "입력한 레코드 사례 실행" if p["sample"] == "custom" else "구버전·신버전·두 필드가 공존하는 레코드 읽기 실행"
+        return {"status": "pass" if ok else "fail", "detail": detail, "evidence": observations}
     if p.get("mode") == "model":
         result = _model(p, f'Independently review as {role}. Return status (pass or concern), detail, evidence, and scope (record_read only when the concern is covered by the supplied record tests, otherwise other). Do not claim runtime tests.', facts)
         if result.get("status") not in ("pass","concern") or not result.get("detail") or not result.get("evidence"):
             raise ValueError("검토 결과 형식 오류")
         return {"scope":result.get("scope","other"), **{k:result[k] for k in ("status","detail","evidence")}}
-    concern = role == "compatibility" and p["sample"] in ("broken","custom")
-    return {"status":"concern" if concern else "pass","scope":"record_read",
-            "detail":("입력한 필드 순서로 각 사례의 기대값 검증 필요" if p["sample"]=="custom" else "이전 레코드의 name 처리 확인 필요") if concern else "제공된 변경 명세 검토 완료",
-            "evidence":facts["change"]}
+    sample = p["sample"]
+    concern = role == "compatibility" and sample in ("broken", "custom")
+    detail = "제공된 변경 명세를 확인했습니다."
+    if sample in ("broken", "fixed"):
+        if role == "requirements":
+            detail = "읽기 규칙은 display_name이 있으면 해당 값을 선택합니다."
+        elif concern:
+            detail = "읽기 규칙에 name 대체 경로가 없어 구버전 레코드의 이름이 누락될 수 있습니다."
+        else:
+            detail = "읽기 규칙은 display_name이 없을 때 name을 읽습니다. 사례 실행으로 확인합니다."
+    elif concern:
+        detail = "입력한 필드 순서로 각 사례의 기대값 검증이 필요합니다."
+    return {
+        "status": "concern" if concern else "pass",
+        "scope": "record_read",
+        "detail": detail,
+        "evidence": facts["change"],
+    }
 
 
 def followup(p, results):

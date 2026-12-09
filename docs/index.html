@@ -46,6 +46,7 @@
     <button type="button" data-move="R" aria-label="오른쪽으로 이동">→</button>
    </div>
    <p class="controls-hint">방향키 또는 WASD로 이동할 수 있어요.</p>
+   <div class="row" id="export-row"><button type="button" id="export-game">이 게임 HTML 저장</button></div>
   </section>
  </div>
  <p id="game-error" role="alert" hidden></p>
@@ -81,6 +82,10 @@
       || typeof level.solution !== 'string' || level.solution.length > 5000 || !/^[UDLR]+$/.test(level.solution)) {
    return false;
   }
+  const width = level.rows[0].length;
+  if (width < 3 || level.rows[0] !== '#'.repeat(width)
+      || level.rows[level.rows.length - 1] !== '#'.repeat(width)
+      || !level.rows.every(row => row.length === width && row.startsWith('#') && row.endsWith('#'))) return false;
   const tiles = level.rows.join('');
   const boxes = (tiles.match(/[$*]/g) || []).length;
   const targets = (tiles.match(/[.+*]/g) || []).length;
@@ -99,13 +104,27 @@
   return;
  }
  const levels = build.levels;
+ // Snapshot the empty controls. A downloaded copy initializes exactly once, even on a second export.
+ const originalPage = document.documentElement.cloneNode(true);
+ element('export-row').hidden = window.self !== window.top;
+ element('export-game').addEventListener('click', () => {
+  const page = originalPage.cloneNode(true);
+  page.querySelector('#puzzle-data').textContent = JSON.stringify(build).replaceAll('<', '\\u003c');
+  const file = new Blob(['<!doctype html>\n', page.outerHTML], {type: 'text/html;charset=utf-8'});
+  const address = URL.createObjectURL(file);
+  const anchor = document.createElement('a');
+  anchor.href = address;
+  anchor.download = 'pva-puzzle.html';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(address), 3000);
+ });
  const board = element('board');
  const select = element('level-select');
  const replayButton = element('replay');
  const direction = {U: [0, -1], D: [0, 1], L: [-1, 0], R: [1, 0]};
  const keys = {arrowup: 'U', w: 'U', arrowdown: 'D', s: 'D', arrowleft: 'L', a: 'L', arrowright: 'R', d: 'R'};
  const themes = {warehouse: '창고', orbit: '우주 정거장', garden: '정원'};
- const difficulty = {easy: '쉬움', standard: '보통', hard: '어려움'};
+ const difficulty = {easy: '쉬움', standard: '보통', hard: '어려움', progressive: '점점 어렵게'};
  const theme = Object.hasOwn(themes, build.theme) ? build.theme : 'warehouse';
  document.documentElement.dataset.theme = theme;
  element('game-title').textContent = build.title;

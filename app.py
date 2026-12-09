@@ -11,6 +11,8 @@ from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
 from engine import Engine
+from puzzle_service import produce_game
+import workers
 
 
 ROOT = Path(__file__).resolve().parent
@@ -140,8 +142,34 @@ class Handler(BaseHTTPRequestHandler):
             origin = urlsplit(self.headers["Origin"])
             if origin.netloc != self.headers.get("Host") or origin.scheme not in ("http", "https"):
                 raise InputError(403, "다른 출처의 요청은 허용하지 않습니다.")
-        if not post and path == "/":
+        if not post and path == "/verify":
             return self.reply(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if not post and path in ("/", "/studio"):
+            return self.reply(200, (ROOT / "puzzle_studio.html").read_bytes(), "text/html; charset=utf-8")
+        if post and path == "/api/games":
+            data = self.json_body()
+            required = {"title", "theme", "difficulty", "level_count", "seed"}
+            if not isinstance(data, dict) or set(data) != required:
+                raise InputError(400, "제목·테마·난이도·레벨 수·시드를 모두 입력하세요.")
+            try:
+                build = produce_game(**data)
+            except ValueError as exc:
+                raise InputError(400, str(exc)) from exc
+            except RuntimeError as exc:
+                raise InputError(422, str(exc)) from exc
+            return self.reply(200, build)
+        if post and path == "/api/game-plan":
+            data = self.json_body()
+            if not isinstance(data, dict) or set(data) != {"brief"}:
+                raise InputError(400, "제작 요청을 입력하세요.")
+            brief = data["brief"]
+            if not isinstance(brief, str) or not 1 <= len(brief.strip()) <= 1500:
+                raise InputError(400, "제작 요청은 1~1,500자로 입력하세요.")
+            try:
+                plan = workers.plan_game(brief)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise InputError(503, "AI 기획을 완료하지 못했습니다. 모델 설정을 확인하거나 직접 사양을 선택하세요.") from exc
+            return self.reply(200, plan)
         if path == "/api/runs":
             if not post:
                 if parse_qs(request.query).get("view") == ["summary"]:

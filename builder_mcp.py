@@ -7,6 +7,7 @@ from mcp.server.fastmcp import FastMCP
 from app import validate
 from engine import Engine
 import strict_json
+from puzzle_service import builder_delivery, produce_game
 
 mcp = FastMCP("PVA 검증", host="0.0.0.0", port=8000, stateless_http=True, json_response=True)
 
@@ -52,6 +53,18 @@ def verify_record_reader(fields_json: str, cases_json: str) -> dict:
         "fields": parse_json(fields_json, "fields_json"),
         "cases": parse_json(cases_json, "cases_json"),
     })
+
+
+@mcp.tool()
+def create_puzzle_game(title: str, difficulty: str = "progressive", level_count: int = 3,
+                       seed: int = 42, theme: str = "warehouse") -> dict:
+    """플레이 가능한 상자 밀기 퍼즐 게임을 제작한다. 사용자 요청에서 제목, 1~5개 레벨,
+    easy/standard/hard 또는 점차 어려워지는 progressive 난이도와 warehouse/orbit/garden 테마를 정한다.
+    같은 사양과 시드는 같은 지도를 만든다.
+    제작 역할이 레벨별로 보드를 만들고 QA가 이동 경로를 찾아 검증한다.
+    응답의 play_url이 있으면 원문 그대로 플레이 링크를 안내하고, 없으면 html이 독립 실행 파일 본문이다.
+    """
+    return builder_delivery(produce_game(title, difficulty, level_count, seed, theme))
 
 
 def parse_json(text: str, argument: str):

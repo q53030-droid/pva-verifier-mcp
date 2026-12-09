@@ -6,3 +6,8 @@
 !workers.py
 !builder_mcp.py
 !strict_json.py
+!puzzle_build.py
+!puzzle_solver.py
+!puzzle_service.py
+!puzzle_render.py
+!puzzle_player.html
