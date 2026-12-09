@@ -3,9 +3,12 @@ import base64
 import json
 import os
 import time
+from urllib.parse import urlsplit
 
 from puzzle_build import build_game
 from puzzle_render import render_game
+
+DEFAULT_EXAMPLE = ("궤도 정비반", "progressive", 3, 42, "orbit")
 
 
 def produce_game(title, difficulty, level_count, seed, theme):
@@ -24,15 +27,35 @@ def produce_game(title, difficulty, level_count, seed, theme):
 
 
 def builder_delivery(build):
-    """Only configured deployments advertise a hosted player."""
+    """Return the hosted delivery result with machine-readable run data."""
     player_url = os.environ.get("PVA_PLAYER_URL", "").strip()
-    delivery = {k: v for k, v in build.items() if k not in ("levels", "html")}
+    try:
+        parsed_url = urlsplit(player_url)
+        hosted = (parsed_url.scheme == "https" and bool(parsed_url.hostname)
+                  and parsed_url.username is None and not parsed_url.fragment)
+    except ValueError:
+        hosted = False
+    delivery = {
+        "status": "ready" if hosted else "player_unavailable",
+        "difficulty": build["difficulty"],
+        "theme": build["theme"],
+        "seed": build["seed"],
+        "play_url": None,
+    }
     delivery["levels"] = [
-        {"name": level["name"], "moves": len(level["solution"]), "pushes": level["pushes"],
-         "states": level["states"], "attempts": level["attempts"]}
-        for level in build["levels"]
+        {"level": number, "difficulty": level["difficulty"], "moves": len(level["solution"]),
+         "pushes": level["pushes"], "states": level["states"], "attempts": level["attempts"]}
+        for number, level in enumerate(build["levels"], 1)
     ]
-    if player_url.startswith("https://") and "#" not in player_url:
+    delivery["tasks"] = [
+        {key: task[key] for key in ("role", "level", "started_ms", "ended_ms")}
+        for task in build["tasks"]
+    ]
+    if hosted:
+        specification = (build["title"], build["difficulty"], len(build["levels"]), build["seed"], build["theme"])
+        if specification == DEFAULT_EXAMPLE:
+            delivery["play_url"] = player_url
+            return delivery
         public_game = {
             "title": build["title"], "theme": build["theme"],
             "levels": [{key: level[key] for key in ("name", "rows", "solution")} for level in build["levels"]],
@@ -40,7 +63,4 @@ def builder_delivery(build):
         encoded = json.dumps(public_game, ensure_ascii=False, separators=(",", ":")).encode()
         token = base64.urlsafe_b64encode(encoded).decode().rstrip("=")
         delivery["play_url"] = player_url + "#game=" + token
-    else:
-        delivery["filename"] = "pva-puzzle.html"
-        delivery["html"] = build["html"]
     return delivery
