@@ -54,7 +54,7 @@ def builder_delivery(build):
     if hosted:
         specification = (build["title"], build["difficulty"], len(build["levels"]), build["seed"], build["theme"])
         if specification == DEFAULT_EXAMPLE:
-            delivery["play_url"] = player_url
+            delivery["play_url"] = player_url + "#"
             return delivery
         public_game = {
             "title": build["title"], "theme": build["theme"],

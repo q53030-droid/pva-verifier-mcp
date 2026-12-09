@@ -1,15 +1,38 @@
 """Builder-facing MCP tools. Each invocation owns an isolated run database."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, TypedDict
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
 
 from app import InputError, validate
 from engine import Engine
 import strict_json
 from puzzle_service import builder_delivery, produce_game
+
+
+async def _private_protocol_error(request, call_next):
+    response = await call_next(request)
+    if response.status_code == 400 and "application/json" in response.headers.get("content-type", ""):
+        # The SDK's outer request validation error can include its original input.
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        messages = {-32700: "parse_error", -32600: "invalid_request", -32602: "invalid_params"}
+        try:
+            code = json.loads(body)["error"]["code"]
+            message = messages[code]
+        except (ValueError, KeyError, TypeError):
+            code, message = -32600, "invalid_request"
+        return JSONResponse({
+            "jsonrpc": "2.0",
+            "id": "server-error",
+            "error": {"code": code, "message": message},
+        }, status_code=400)
+    return response
+
 
 class BuilderMCP(FastMCP):
     async def call_tool(self, name, arguments):
@@ -18,18 +41,23 @@ class BuilderMCP(FastMCP):
         except ToolError:
             raise ToolError("tool_call_failed") from None
 
+    def streamable_http_app(self):
+        app = super().streamable_http_app()
+        app.add_middleware(BaseHTTPMiddleware, dispatch=_private_protocol_error)
+        return app
+
 
 mcp = BuilderMCP("PVA 검증", host="0.0.0.0", port=8000, stateless_http=True, json_response=True)
 
 
 class Finding(TypedDict):
-    status: str
-    scope: str | None
+    status: Literal["pass", "concern", "fail", "error", "pending", "running", "unavailable"]
+    scope: Literal["criterion", "record_read", "other"] | None
     evidence: dict | list[dict] | None
 
 
 class VerificationTask(TypedDict):
-    role: str
+    role: Literal["review", "verify", "requirements", "compatibility", "legacy_qa"]
     result: Finding
 
 
@@ -69,8 +97,6 @@ def _datum(value, *, available=True):
     if not available:
         return {"type": "unavailable"}
     if type(value) is str:
-        if len(value) <= 48 and all(char.isprintable() for char in value):
-            return {"type": "string", "value": value}
         return {"type": "string", "length": len(value)}
     if value is None:
         return {"type": "null", "value": None}
@@ -80,33 +106,76 @@ def _datum(value, *, available=True):
     return {"type": "object" if isinstance(value, dict) else "array", "length": len(value)}
 
 
+def _artifact_proof(criterion_id, evidence, payload):
+    index, criterion = next(
+        (index, criterion) for index, criterion in enumerate(payload["criteria"], 1)
+        if criterion["id"] == criterion_id
+    )
+    names = list(payload["artifacts"])
+    check = criterion["check"]
+    proof = {
+        "criterion_index": index,
+        "artifact_index": names.index(criterion["artifact"]) + 1,
+        "check": check,
+        "path_depth": len(criterion["path"]) if check == "json_field" else 0,
+    }
+    if not isinstance(evidence, dict) or "passed" not in evidence:
+        return proof
+    passed = evidence["passed"]
+    if evidence["error"]:
+        outcome = "json_field_unavailable"
+    elif passed:
+        outcome = "matched"
+    elif check == "contains":
+        outcome = "substring_not_found"
+    else:
+        outcome = "mismatch"
+    proof.update({
+        "expected": _datum(evidence["expected"]),
+        "actual": _datum(evidence["actual"], available=outcome not in ("json_field_unavailable", "substring_not_found")),
+        "passed": passed,
+        "outcome": outcome,
+    })
+    if check == "contains" and passed:
+        start = payload["artifacts"][criterion["artifact"]].find(evidence["expected"])
+        proof["matched_character_range"] = {"start": start, "end": start + len(evidence["expected"])}
+    return proof
+
+
+def _record_proof(evidence, fields):
+    cases = []
+    for index, row in enumerate(evidence, 1):
+        selected = next((position for position, field in enumerate(fields, 1) if field in row["input"]), None)
+        cases.append({
+            "case_index": index,
+            "selected_field_index": selected,
+            "expected": _datum(row["expected"]),
+            "actual": _datum(row["actual"], available=selected is not None),
+            "passed": row["passed"],
+            "outcome": "field_unavailable" if selected is None else ("matched" if row["passed"] else "mismatch"),
+        })
+    return cases
+
+
 def _task(task, payload):
-    role = task["role"]
+    role, _, criterion_id = task["role"].partition(":")
     result = task["result"] or {}
-    finding = {"status": result.get("status", task["status"]), "scope": result.get("scope"), "evidence": None}
+    status = result.get("status", task["status"])
+    if status not in ("pass", "concern", "fail", "error", "pending", "running"):
+        status = "unavailable"
     evidence = result.get("evidence")
-    if payload["sample"] == "workflow" and isinstance(evidence, dict):
-        proof = {"artifact": evidence.get("artifact")}
-        if "passed" in evidence:
-            proof.update({
-                "check": evidence["check"],
-                "path": [_datum(part) for part in evidence["path"]] if evidence["path"] else None,
-                "expected": _datum(evidence["expected"]),
-                "actual": _datum(
-                    evidence["actual"],
-                    available=not evidence["error"] and (evidence["check"] != "contains" or evidence["passed"]),
-                ),
-                "passed": evidence["passed"],
-            })
-        finding["evidence"] = proof
-    elif role == "legacy_qa" and isinstance(evidence, list):
-        finding["evidence"] = [
-            {"case": index, "expected": _datum(row["expected"]),
-             "actual": _datum(row["actual"], available=any(field in row["input"] for field in payload["fields"])),
-             "passed": row["passed"]}
-            for index, row in enumerate(evidence, 1)
-        ]
-    return {"role": role, "result": finding}
+    scope = result.get("scope")
+    if role in ("review", "verify"):
+        proof = _artifact_proof(criterion_id, evidence, payload)
+        scope = "other" if scope == "other" else "criterion"
+    else:
+        fields = payload["fields"]
+        if role == "legacy_qa" and isinstance(evidence, list):
+            proof = _record_proof(evidence, fields)
+        else:
+            proof = {"field_order": list(range(1, len(fields) + 1))}
+        scope = scope if scope in ("record_read", "other") else None
+    return {"role": role, "result": {"status": status, "scope": scope, "evidence": proof}}
 
 
 def evaluate(payload):
@@ -118,14 +187,15 @@ def evaluate(payload):
             "tasks": [_task(task, clean) for task in result["tasks"]]}
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def verify_artifacts(goal: str, artifacts_json: str, criteria_json: str) -> VerificationResult:
     """자료와 검증 기준을 비교하는 도구. 결과는 decision, status, tasks 객체다.
 
     artifacts_json은 자료 키와 본문을 담은 JSON 객체 문자열이다.
     criteria_json은 id, description, artifact, check, expected를 가진 기준의 JSON 배열 문자열이다.
     check는 contains, exact, json_field 중 하나다. json_field에는 path 문자열 배열을 넣는다.
-    deps는 선택 항목인 선행 기준 ID 배열이다. evidence의 값과 경로는 자료형과 함께 반환된다.
+    deps는 선택 항목인 선행 기준 ID 배열이다. 증거의 기준과 자료 번호는 입력 순서의 1부터 시작한다.
+    문자열 일치 범위는 0부터 시작하고 끝 위치는 포함하지 않는다. JSON 경로는 깊이로 표시된다.
     """
     try:
         return evaluate({
@@ -139,12 +209,13 @@ def verify_artifacts(goal: str, artifacts_json: str, criteria_json: str) -> Veri
         return _invalid_verification()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def verify_record_reader(fields_json: str, cases_json: str) -> VerificationResult:
     """레코드 읽기 순서를 사례별로 검사하는 도구. 결과는 decision, status, tasks 객체다.
 
     fields_json은 읽을 필드 이름의 JSON 배열 문자열이다.
     cases_json은 record 객체와 expected 문자열을 가진 사례의 JSON 배열 문자열이다.
+    증거의 사례 번호와 선택한 필드 번호는 입력 배열 순서의 1부터 시작한다.
     """
     try:
         return evaluate({
@@ -158,7 +229,7 @@ def verify_record_reader(fields_json: str, cases_json: str) -> VerificationResul
         return _invalid_verification()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 def create_puzzle_game(title: str, difficulty: str = "progressive", level_count: int = 3,
                        seed: int = 42, theme: str = "warehouse") -> GameResult:
     """풀이를 검증한 상자 밀기 퍼즐 게임을 생성한다.
