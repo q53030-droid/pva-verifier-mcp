@@ -164,3 +164,89 @@ def build_game(title: str, difficulty: str, level_count: int, seed: int, theme: 
         tasks.extend(level_tasks)
     return {"title": title.strip(), "difficulty": difficulty, "seed": seed, "theme": theme,
             "levels": levels, "tasks": tasks}
+
+
+def _revision_source_level(number, level):
+    if not isinstance(level, dict) or set(level) != {"name", "rows", "solution"}:
+        raise ValueError(f"레벨 {number}의 이름, 보드, 해법을 모두 입력하세요.")
+    name, rows, solution = level["name"], level["rows"], level["solution"]
+    for difficulty, (side, boxes, minimum, maximum, _) in DIFFICULTIES.items():
+        if name != f"레벨 {number} · {TIER_NAMES[difficulty]}":
+            continue
+        if (isinstance(rows, list) and len(rows) == side
+                and all(isinstance(row, str) and len(row) == side for row in rows)
+                and sum(row.count("$") + row.count("*") for row in rows) == boxes
+                and isinstance(solution, str) and minimum <= len(solution) <= maximum):
+            return difficulty, tuple(rows), solution
+        break
+    raise ValueError(f"레벨 {number}의 보드와 해법이 원래 난이도 규격에 맞지 않습니다.")
+
+
+def _verify_revision_source(number, source, origin):
+    started = perf_counter()
+    difficulty, rows, solution = source
+    _, _, _, maximum, minimum_pushes = DIFFICULTIES[difficulty]
+    try:
+        observed = replay(rows, solution)
+        verified = solve(rows, max_moves=maximum)
+    except ValueError as exc:
+        raise ValueError(f"레벨 {number}의 보드 또는 해법을 실행할 수 없습니다.") from exc
+    if (not observed["solved"] or observed["pushes"] < minimum_pushes
+            or verified is None or len(verified["solution"]) != len(solution)):
+        raise ValueError(f"레벨 {number}의 해법이 난이도 범위 안에서 최단 풀이로 검증되지 않았습니다.")
+    level = {
+        "name": f"레벨 {number} · {TIER_NAMES[difficulty]}", "difficulty": difficulty,
+        "rows": list(rows), "solution": solution, "attempts": 0,
+        "pushes": observed["pushes"], "states": verified["states"],
+    }
+    task = _trace("retained_qa", number, f"기존 보드 유지 · 최단 {len(solution)}회 이동 재검증",
+                  started, perf_counter(), origin)
+    return level, task
+
+
+def revise_game(source, level, difficulty, seed):
+    """Regenerate one level and verify the previously shared game without mutating it."""
+    origin = perf_counter()
+    if (not isinstance(source, dict) or set(source) != {"title", "theme", "levels"}
+            or not isinstance(source["levels"], list)):
+        raise ValueError("이전에 제작한 게임의 제목, 테마, 레벨이 필요합니다.")
+    if not isinstance(difficulty, str) or difficulty not in DIFFICULTIES:
+        raise ValueError("수정할 레벨의 난이도는 easy, standard, hard 중 하나여야 합니다.")
+    title, theme, source_levels = source["title"], source["theme"], source["levels"]
+    _validate(title, difficulty, len(source_levels), seed, theme)
+    if type(level) is not int or not 1 <= level <= len(source_levels):
+        raise ValueError("수정할 레벨 번호가 기존 게임의 범위를 벗어났습니다.")
+    existing = [_revision_source_level(number, entry) for number, entry in enumerate(source_levels, 1)]
+    layouts = {rows for _, rows, _ in existing}
+    if len(layouts) != len(existing):
+        raise ValueError("기존 게임에 같은 보드가 여러 번 들어 있습니다.")
+    level_seed = Random(seed).getrandbits(64)
+    tasks = [_trace("planner", level, f"레벨 {level}을 {TIER_NAMES[difficulty]} 난이도로 다시 제작",
+                    origin, perf_counter(), origin)]
+    with ThreadPoolExecutor(max_workers=min(4, len(existing) + 1)) as executor:
+        replacement = executor.submit(_build_level, level, level_seed, difficulty, origin, layouts)
+        checked = [executor.submit(_verify_revision_source, number, entry, origin)
+                   for number, entry in enumerate(existing, 1)]
+        previous_levels = [job.result() for job in checked]
+        changed, changed_tasks = replacement.result()
+    previous = previous_levels[level - 1][0]
+    levels = []
+    preserved_levels = []
+    for number, (original, verified_task) in enumerate(previous_levels, 1):
+        if number == level:
+            levels.append(changed)
+            tasks.extend(changed_tasks)
+        else:
+            levels.append(original)
+            tasks.append(verified_task)
+            preserved_levels.append(number)
+    overall = difficulty if all(entry["difficulty"] == difficulty for entry in levels) else "mixed"
+    return {
+        "title": title.strip(), "theme": theme, "difficulty": overall, "seed": seed,
+        "levels": levels, "tasks": tasks,
+        "revision": {
+            "level": level, "previous_moves": len(previous["solution"]), "moves": len(changed["solution"]),
+            "previous_difficulty": previous["difficulty"], "difficulty": difficulty,
+            "preserved_levels": preserved_levels,
+        },
+    }

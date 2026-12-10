@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -17,7 +17,7 @@ from app import InputError, validate
 from engine import Engine
 import strict_json
 from puzzle_build import DIFFICULTIES, THEMES
-from puzzle_service import builder_delivery, produce_game
+from puzzle_service import builder_delivery, game_from_link, produce_game, produce_revision
 
 
 def _request_id(body):
@@ -170,6 +170,15 @@ class TaskTiming(TypedDict):
     ended_ms: float
 
 
+class LevelRevision(TypedDict):
+    level: int
+    previous_moves: int
+    moves: int
+    previous_difficulty: str
+    difficulty: str
+    preserved_levels: list[int]
+
+
 class GameResult(TypedDict):
     status: Literal["ready", "player_unavailable", "invalid_input", "generation_failed"]
     play_url: str | None
@@ -178,6 +187,7 @@ class GameResult(TypedDict):
     seed: int | None
     levels: list[LevelStatistics]
     tasks: list[TaskTiming]
+    revision: NotRequired[LevelRevision]
 
 
 def _datum(value, *, available=True):
@@ -362,9 +372,31 @@ def create_puzzle_game(
     try:
         return builder_delivery(produce_game(title, difficulty, level_count, seed, theme))
     except ValueError:
-        status = "invalid_input"
+        return _game_error("invalid_input")
     except RuntimeError:
-        status = "generation_failed"
+        return _game_error("generation_failed")
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+def revise_puzzle_game(
+    play_url: Annotated[str, Field(description="이전 제작 또는 수정 결과의 전체 플레이 링크.")],
+    level: Annotated[int, Field(strict=True, description="수정할 레벨 번호. 첫 판은 1이다.",
+                                json_schema_extra={"minimum": 1, "maximum": 5})],
+    difficulty: Annotated[str, Field(description="선택한 레벨의 새 난이도.",
+                                     json_schema_extra={"enum": list(DIFFICULTIES)})],
+    seed: Annotated[int, Field(strict=True, description="수정에 사용할 시드.",
+                               json_schema_extra={"minimum": 0, "maximum": 2_147_483_647})] = 42,
+) -> GameResult:
+    """기존 게임의 한 판을 다시 만들고 변경 전후 최단 이동 수, 보존한 레벨 번호와 새 링크를 반환한다."""
+    try:
+        return builder_delivery(produce_revision(game_from_link(play_url), level, difficulty, seed))
+    except ValueError:
+        return _game_error("invalid_input")
+    except RuntimeError:
+        return _game_error("generation_failed")
+
+
+def _game_error(status):
     return {"status": status, "play_url": None, "difficulty": None, "theme": None,
             "seed": None, "levels": [], "tasks": []}
 

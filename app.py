@@ -11,7 +11,7 @@ from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
 from engine import Engine
-from puzzle_service import produce_game
+from puzzle_service import PUBLIC_PLAYER, play_link, produce_game, produce_revision
 import workers
 
 
@@ -146,18 +146,31 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
         if not post and path in ("/", "/studio"):
             return self.reply(200, (ROOT / "puzzle_studio.html").read_bytes(), "text/html; charset=utf-8")
-        if post and path == "/api/games":
+        if post and path in ("/api/games", "/api/games/revise"):
             data = self.json_body()
-            required = {"title", "theme", "difficulty", "level_count", "seed"}
+            revision = path == "/api/games/revise"
+            required = {"game", "level", "difficulty", "seed"} if revision else {"title", "theme", "difficulty", "level_count", "seed"}
             if not isinstance(data, dict) or set(data) != required:
-                raise InputError(400, "제목·테마·난이도·레벨 수·시드를 모두 입력하세요.")
+                raise InputError(400, "원본 게임·수정 레벨·난이도·시드가 필요합니다." if revision
+                                 else "제목·테마·난이도·레벨 수·시드를 모두 입력하세요.")
             try:
-                build = produce_game(**data)
+                build = produce_revision(**data) if revision else produce_game(**data)
             except ValueError as exc:
                 raise InputError(400, str(exc)) from exc
             except RuntimeError as exc:
                 raise InputError(422, str(exc)) from exc
-            return self.reply(200, build)
+            return self.reply(200, {**build, "play_url": play_link(build, fallback=PUBLIC_PLAYER)})
+        if post and path == "/api/game-revision-plan":
+            data = self.json_body()
+            if not isinstance(data, dict) or set(data) != {"brief", "tiers"}:
+                raise InputError(400, "수정 요청과 현재 레벨 목록이 필요합니다.")
+            try:
+                plan = workers.plan_game_revision(data["brief"], data["tiers"])
+            except ValueError as exc:
+                raise InputError(422, str(exc)) from exc
+            except (RuntimeError, OSError) as exc:
+                raise InputError(503, "수정 기획 모델에 연결할 수 없습니다. 아래에서 레벨과 난이도를 선택하세요.") from exc
+            return self.reply(200, plan)
         if post and path == "/api/game-plan":
             data = self.json_body()
             if not isinstance(data, dict) or set(data) != {"brief"}:

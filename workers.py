@@ -44,6 +44,9 @@ def _output_schema(job, data):
                     "theme":choice(["warehouse","orbit","garden"]),
                     "level_count":{"type":"integer","minimum":1,"maximum":5},
                     "limits":{"type":"string"}})
+    if job.startswith("Interpret one Sokoban revision"):
+        return obj({"level": {"type":"integer","minimum":0,"maximum":len(data["levels"])},
+                    "change": choice(["harder","easier","same","easy","standard","hard","clarify"])})
     if "Select needed" in job:
         return obj({"roles":array(choice(["requirements","compatibility"]),1,2)})
     if "Decide whether" in job:
@@ -132,6 +135,38 @@ def plan_game(brief):
             or not isinstance(plan.get("limits"), str)):
         raise ValueError("게임 제작 사양을 읽을 수 없습니다.")
     return {key: plan[key] for key in ("title", "difficulty", "theme", "level_count", "limits")}
+
+
+def plan_game_revision(brief, tiers):
+    order = ["easy", "standard", "hard"]
+    if (not isinstance(brief, str) or not 1 <= len(brief.strip()) <= 1000
+            or not isinstance(tiers, list) or not 1 <= len(tiers) <= 5
+            or any(tier not in order for tier in tiers)):
+        raise ValueError("원하는 수정과 현재 레벨의 난이도가 필요합니다.")
+    job = ("Interpret one Sokoban revision from a Korean request and the ordered list of existing levels. "
+           "Return level (1-based) and change. 'harder' or 'easier' means one step from the current difficulty. "
+           "Use easy, standard, hard for an explicit target tier, same for a new layout at the same difficulty. "
+           "Keep other levels as requested. If the target level or change is unclear, multiple levels must change, "
+           "or additional requested features are unsupported, return level 0 and change clarify.")
+    levels = [{"level": n, "difficulty": tier} for n, tier in enumerate(tiers, 1)]
+    try:
+        answer = _model({}, job, {"brief": brief.strip(), "levels": levels})
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError("수정 계획을 읽을 수 없습니다.") from exc
+    level, change = answer.get("level"), answer.get("change")
+    if change == "clarify" or level == 0:
+        raise ValueError("한 번에 바꿀 한 판과 원하는 난이도나 배치 변경을 알려주세요.")
+    if type(level) is not int or not 1 <= level <= len(tiers) or change not in [*order, "same", "harder", "easier"]:
+        raise RuntimeError("수정 계획을 읽을 수 없습니다.")
+    current = order.index(tiers[level - 1])
+    if change in ("harder", "easier"):
+        destination = current + (1 if change == "harder" else -1)
+        if not 0 <= destination < len(order):
+            raise ValueError("이미 난이도의 끝 단계예요. 같은 난이도에서 배치를 바꿀 수 있어요.")
+        difficulty = order[destination]
+    else:
+        difficulty = tiers[level - 1] if change == "same" else change
+    return {"level": level, "difficulty": difficulty}
 
 
 def validate_custom(p):
