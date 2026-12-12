@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta name="application-name" content="pva-dynamic-builder">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PVA · 오케스트레이션</title>
+<style>
+:root{font-family:"Malgun Gothic",system-ui,sans-serif;color:#202e2b;background:#f6f7f3;accent-color:#17664b;font-size:16px}
+*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #d9dfd8;background:#fcfdf9}
+.bar,main{width:min(890px,calc(100% - 40px));margin:auto}.bar{min-height:62px;display:flex;align-items:center;gap:14px}
+.mark{font:800 22px/1 system-ui;letter-spacing:-1.5px;color:#15523e}.descriptor{font-size:14px;color:#53625c}
+nav{display:flex;gap:16px;margin-left:auto}a{color:#185d48}nav a{font-size:13px;text-decoration:none}
+main{padding:clamp(36px,7vw,76px) 0 60px}h1,h2,h3,p{margin:0}h1{font-size:clamp(29px,5vw,43px);letter-spacing:-.065em;line-height:1.22}
+.lead{margin:12px 0 23px;color:#495b53;line-height:1.6}.composer,.result{background:#fff;border:1px solid #cfdbd1;border-radius:14px}.composer{padding:18px}
+textarea{padding:2px 3px;width:100%;min-height:90px;border:0;resize:vertical;font:inherit;line-height:1.6;color:inherit}textarea:focus-visible{outline:2px solid #288067}
+.controls,.links,.heading{display:flex;align-items:center;flex-wrap:wrap;gap:9px}.controls{border-top:1px solid #e9ede7;padding-top:13px}.controls .submit{margin-left:auto}
+button,.links a{cursor:pointer;font:inherit}.sample,.submit,.links a{border:1px solid #ccd7ce;border-radius:7px;padding:8px 12px;text-decoration:none}.sample{background:#f6f8f4;color:#375548;font-size:13px}
+.submit,.links .primary{border-color:#15583e;background:#15583e;color:white;font-weight:700}.submit{padding:9px 21px}button:disabled{opacity:.58;cursor:wait}
+button:focus-visible,a:focus-visible{outline:3px solid #dc9e4b;outline-offset:3px}.result{padding:clamp(18px,4vw,30px);margin-top:20px}.result h2{font-size:20px;letter-spacing:-.04em}
+.heading{align-items:baseline;justify-content:space-between;margin-bottom:10px}.state{font-size:13px;color:#476557}.answer{font-size:18px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.reason{margin-top:5px;font-size:14px;color:#4f6158;line-height:1.65}.links{margin-top:14px}.links:empty{display:none}.links a{font-size:14px}
+.trace{list-style:none;padding:0;margin:18px 0 0;border-top:1px solid #dce4db}.trace:empty{display:none}.trace li{padding:11px 0;border-bottom:1px solid #e4e9e1}
+.trace strong{font-size:14px}.trace small{margin-left:8px;color:#586b60;font-variant-numeric:tabular-nums}.trace p{font-size:14px;margin-top:4px;line-height:1.55;color:#42554b;white-space:pre-wrap;overflow-wrap:anywhere}.deps{display:block;font-size:12px;color:#5d6a60}
+.failure{color:#993b29;font-weight:600}[hidden]{display:none!important}
+.saved{margin:23px 0 0;padding:15px 0;border-top:1px solid #d4dfd3}.saved summary{cursor:pointer;color:#315844;font-weight:700}.saved ul{list-style:none;margin:6px 0;padding:0}.saved li{padding:9px 0;display:flex;flex-wrap:wrap;gap:12px;align-items:center}.saved li strong{margin-right:auto;font-size:14px}.saved a,.saved button{font-size:13px}.saved button{border:0;background:transparent;color:#576b62;text-decoration:underline}
+.result h3{font-size:13px;color:#315844;margin-top:20px}.verify{margin-top:14px;padding:3px 14px 12px;background:#f1f6f0;border-radius:8px;overflow-wrap:anywhere}.verify h3{margin-top:10px}.verify ul{padding-left:19px;margin:7px 0 0;font-size:13px;line-height:1.6}
+@media(max-width:540px){.bar,main{width:calc(100% - 28px)}.bar{gap:8px}.descriptor{font-size:12px}nav{gap:8px}nav a{font-size:12px}.composer{padding:13px}.controls{gap:6px}.sample,.submit{padding:8px;font-size:12px}.controls .submit{margin-left:auto}}
+</style>
+</head>
+<body>
+<header><div class="bar"><b class="mark">PVA</b><span class="descriptor">멀티에이전트 오케스트레이션</span><!--local-tools--></div></header>
+<main>
+<h1><label for="brief">어떤 일을 맡길까요?</label></h1>
+<p class="lead">할 일을 평소처럼 적어 주세요. 제작 요청은 PVA가 역할과 작업 순서를 정하고, 완성된 도구를 열어 볼 수 있게 제공합니다.</p>
+<form class="composer" id="composer">
+<textarea id="brief" name="brief" maxlength="2000" required placeholder="예: 복사해서 열어 쓸 수 있는 독서 시간 계산기를 만들어 줘."></textarea>
+<div class="controls"><button type="button" class="sample" id="copy-example">짧은 요청 예시</button><button type="button" class="sample" id="build-example">제작 요청 예시</button><button class="submit" id="send" type="submit">요청 보내기</button></div>
+</form>
+<section class="result" id="result" aria-labelledby="result-title" hidden>
+<div class="heading"><h2 id="result-title">처리 결과</h2><span class="state" id="state" role="status"></span></div>
+<p class="answer" id="answer"></p><p class="reason" id="reason"></p><div class="links" id="links"></div>
+<div class="verify" id="verification" hidden><h3>브라우저에서 확인한 동작</h3><ul id="check-list"></ul></div>
+<h3 id="trace-title" hidden>역할과 작업 순서</h3><ol class="trace" id="trace" aria-labelledby="trace-title"></ol>
+</section>
+<details class="saved" id="artifacts" hidden><summary>내가 만든 결과물</summary><ul id="artifact-list"></ul></details>
+<details class="saved" id="saved" hidden><summary>내가 만든 투표</summary><ul id="saved-list"></ul></details>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const brief = el('brief');
+el('copy-example').onclick = () => { brief.value = '저장 버튼에 쓸 문구 하나만 써 줘.'; brief.focus(); };
+el('build-example').onclick = () => {
+  brief.value = '독서 시간 계산기를 만들어 줘. 남은 페이지 수와 한 페이지를 읽는 데 걸리는 분을 입력하면 예상 독서 시간을 분 단위로 보여 줘.';
+  brief.focus();
+};
+const statuses = {planning:'계획 작성 중',queued:'대기 중',running:'진행 중',passed:'완료',failed:'실패',blocked:'제작 보류',ready:'완료'};
+const savedKey = 'pva.polls.created.v1';
+const artifactKey = 'pva.artifacts.created.v1';
+let savedPolls = [];
+let savedArtifacts = [];
+try {
+  const stored = JSON.parse(localStorage.getItem(savedKey));
+  if (Array.isArray(stored)) savedPolls = stored.filter(validPoll);
+  const artifacts = JSON.parse(localStorage.getItem(artifactKey));
+  if (Array.isArray(artifacts)) savedArtifacts = artifacts.filter(validArtifact);
+} catch {}
+function validPoll(poll) {
+  return poll && /^\/poll\/[0-9a-f]{32}$/.test(poll.poll_url) &&
+    typeof poll.manage_url === 'string' && poll.manage_url.startsWith(poll.poll_url + '#manage=') &&
+    /^[\w-]+$/.test(poll.manage_url.split('#manage=')[1]);
+}
+function validArtifact(item) {
+  return item && typeof item.artifact_url === 'string' && /^\/artifacts\/[0-9a-f]{32}$/.test(item.artifact_url) &&
+    item.download_url === item.artifact_url + '/download' && typeof item.title === 'string';
+}
+function linked(label, path, cls = '', download = false) {
+  const link = document.createElement('a');
+  link.textContent = label; link.href = path; link.className = cls; link.rel = 'noopener noreferrer';
+  if (download) link.download = '';
+  else link.target = '_blank';
+  return link;
+}
+function renderArtifacts() {
+  const list = el('artifact-list'); list.replaceChildren();
+  el('artifacts').hidden = !savedArtifacts.length;
+  for (const item of savedArtifacts) {
+    const row = document.createElement('li'), name = document.createElement('strong');
+    name.textContent = item.title;
+    row.append(name, linked('열기', item.artifact_url), linked('HTML 내려받기', item.download_url, '', true));
+    list.append(row);
+  }
+}
+function rememberArtifact(data) {
+  const item = {title:data.title || '제작 결과물', artifact_url:data.artifact_url, download_url:data.download_url};
+  if (!validArtifact(item)) return;
+  el('links').append(linked('결과물 열기', item.artifact_url, 'primary'),
+    linked('HTML 내려받기', item.download_url, '', true));
+  if (savedArtifacts.some(saved => saved.artifact_url === item.artifact_url)) return;
+  savedArtifacts = [item, ...savedArtifacts].slice(0, 100);
+  try { localStorage.setItem(artifactKey, JSON.stringify(savedArtifacts)); } catch {}
+  renderArtifacts();
+}
+function saveList() { try { localStorage.setItem(savedKey, JSON.stringify(savedPolls)); } catch {} }
+function renderSaved() {
+  const list = el('saved-list'); list.replaceChildren();
+  el('saved').hidden = !savedPolls.length;
+  for (const poll of savedPolls) {
+    const item = document.createElement('li'), title = document.createElement('strong');
+    title.textContent = poll.title; item.append(title);
+    for (const [label, url] of [['참여 화면',poll.poll_url],['운영 화면',poll.manage_url]]) {
+      const link = document.createElement('a'); link.href = url; link.textContent = label; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
+    }
+    const remove = document.createElement('button'); remove.textContent = '목록에서 지우기';
+    remove.onclick = () => {
+      if (!confirm('이 브라우저의 목록에서 지울까요? 운영 주소를 따로 보관해야 다시 마감할 수 있습니다.')) return;
+      savedPolls = savedPolls.filter(p => p.poll_url !== poll.poll_url); saveList(); renderSaved();
+    };
+    item.append(remove); list.append(item);
+  }
+}
+renderSaved();
+renderArtifacts();
+function render(data) {
+  el('result').hidden = false;
+  const team = data.mode === 'orchestrated';
+  el('result-title').textContent = team ? '팀 작업' : data.mode === 'direct' ? '직접 답변' : data.mode === 'clarify' ? '요청 확인' : '요청 처리';
+  el('state').textContent = statuses[data.status] || '';
+  el('answer').textContent = data.answer || (team ? '계획에 따라 결과물을 만들고 있습니다.' : '요청을 읽고 있습니다.');
+  el('answer').classList.toggle('failure', ['failed', 'blocked'].includes(data.status));
+  el('reason').textContent = data.reason || '';
+  el('links').replaceChildren();
+  if (data.status === 'ready') rememberArtifact(data);
+  if (validPoll(data)) {
+    if (!savedPolls.some(p => p.poll_url === data.poll_url)) {
+      savedPolls.unshift({title:data.title,poll_url:data.poll_url,manage_url:data.manage_url}); saveList(); renderSaved();
+    }
+    for (const [label, path, cls] of [['투표 페이지 열기',data.poll_url,'primary'],['운영자 페이지 열기',data.manage_url,'']]) {
+      el('links').append(linked(label, path, cls));
+    }
+  }
+  const checkList = el('check-list');
+  checkList.replaceChildren();
+  const cases = Array.isArray(data.verification?.cases) ? data.verification.cases : [];
+  el('verification').hidden = !cases.length;
+  for (const check of cases) {
+    const row = document.createElement('li');
+    const fields = Array.isArray(check.inputs) ? check.inputs.map(item => item.field + ' = ' + item.value).join(', ') : '';
+    row.textContent = [check.action, fields, '예상 ' + check.expected, '실제 ' + check.observed].filter(Boolean).join(' · ');
+    checkList.append(row);
+  }
+  el('trace').replaceChildren();
+  const planned = Array.isArray(data.plan) ? data.plan : [];
+  const actual = Array.isArray(data.tasks) ? data.tasks : [];
+  const byId = new Map(planned.map(task => [task.id, {...task, status:'queued'}]));
+  for (const task of actual) byId.set(task.id, {...byId.get(task.id), ...task});
+  const tasks = [...byId.values()];
+  el('trace-title').hidden = !tasks.length;
+  const roles = new Map(tasks.map(task => [task.id, task.role]));
+  for (const task of tasks) {
+    const row = document.createElement('li'), name = document.createElement('strong');
+    const timing = document.createElement('small'), summary = document.createElement('p');
+    name.textContent = task.role;
+    const format = ms => ms >= 1000 ? (ms / 1000).toFixed(2) + '초' : Number(ms).toFixed(1) + 'ms';
+    timing.textContent = statuses[task.status] || task.status;
+    if (task.started_ms != null) {
+      timing.textContent += ' · ' + format(task.started_ms);
+      if (task.ended_ms != null) timing.textContent += ' → ' + format(task.ended_ms);
+    }
+    summary.textContent = task.summary || task.instruction || '';
+    row.append(name, timing, summary);
+    if (task.depends_on && task.depends_on.length) {
+      const deps = document.createElement('span'); deps.className = 'deps';
+      deps.textContent = '선행 작업 · ' + task.depends_on.map(id => roles.get(id) || id).join(', ');
+      row.append(deps);
+    }
+    el('trace').append(row);
+  }
+}
+async function jsonRequest(url, options) {
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error || '요청을 처리할 수 없습니다.');
+    error.status = response.status;
+    throw error;
+  }
+  if (!Object.keys(data).length) throw new Error('서버 응답을 읽을 수 없습니다.');
+  return data;
+}
+async function observe(ticket) {
+  for (;;) {
+    const data = await jsonRequest('/api/requests/' + ticket.id, {headers:{Authorization:'Bearer ' + ticket.key}});
+    render(data);
+    if (!['running','planning','queued'].includes(data.status)) return;
+    await new Promise(resolve => setTimeout(resolve, 650));
+  }
+}
+const ticketKey = 'pva.production.ticket';
+function remember(ticket) {
+  try { if (ticket) sessionStorage.setItem(ticketKey, JSON.stringify(ticket)); else sessionStorage.removeItem(ticketKey); } catch {}
+}
+function errorResult(error) {
+  render({status:'failed', answer:error.message || '요청을 처리할 수 없습니다.'});
+}
+el('composer').onsubmit = async event => {
+  event.preventDefault();
+  if (!brief.value.trim() || el('send').disabled) return;
+  el('send').disabled = true; remember(null); render({status:'planning'});
+  try {
+    const data = await jsonRequest('/api/requests', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brief:brief.value.trim()})});
+    if (data.id) { remember({id:data.id,key:data.key}); await observe(data); } else render(data);
+  } catch (error) { errorResult(error); } finally { el('send').disabled = false; }
+};
+(async () => {
+  let ticket;
+  try { ticket = JSON.parse(sessionStorage.getItem(ticketKey)); } catch {}
+  if (!ticket || !/^[0-9a-f]{32}$/.test(ticket.id) || typeof ticket.key !== 'string') return;
+  el('send').disabled = true;
+  try { await observe(ticket); } catch (error) {
+    if (error.status === 404) remember(null);
+    errorResult(error);
+  } finally { el('send').disabled = false; }
+})();
+</script>
+</body></html>

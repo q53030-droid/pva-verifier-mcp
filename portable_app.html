@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>%%TITLE%%</title>
+<style>
+:root{color-scheme:light;font:16px/1.55 "Malgun Gothic",system-ui,sans-serif;color:#1b2723;background:#f1f4ef;accent-color:#245b43}
+*{box-sizing:border-box}body{margin:0}main{max-width:660px;margin:clamp(18px,8vw,72px) auto;padding:0 16px}
+article{background:#fff;border:1px solid #dbe2d9;border-radius:19px;padding:clamp(20px,6vw,40px);box-shadow:0 12px 34px #1737230d}
+h1{font-size:clamp(26px,7vw,38px);line-height:1.2;letter-spacing:-.047em;margin:0;color:#18392e}
+#description{color:#52635b;margin:12px 0 0;white-space:pre-wrap}#description:empty{display:none}
+fieldset{border:0;margin:24px 0 0;padding:0;min-width:0;display:grid;gap:15px}fieldset:empty{display:none}
+label,.output-label{display:block;font-weight:700;font-size:.94rem;margin-bottom:5px}
+input,textarea,select,button,output{font:inherit}input,textarea,select{width:100%;min-height:45px;background:#fbfcfa;color:#20352d;border:1px solid #ced9d0;border-radius:8px;padding:9px 11px}textarea{min-height:105px;resize:vertical}
+button{min-height:44px;border:1px solid #23573f;border-radius:8px;background:#23573f;color:#fff;padding:8px 17px;cursor:pointer;font-weight:700}
+button+button{background:#fff;color:#23573f}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #be8949;outline-offset:2px}
+#actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}output{display:block;min-height:40px;padding:9px 12px;background:#edf4eb;border:1px solid #e0e9df;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+#notice{min-height:1em;color:#9d3620;font-size:.92rem;margin:10px 0 0;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main><article><h1 id="app-title"></h1><p id="description"></p><form><fieldset id="inputs" aria-label="입력"></fieldset><div id="actions"></div><p role="alert" id="notice"></p><fieldset id="outputs" aria-label="결과"></fieldset></form></article></main>
+<script type="application/json" id="pva-app">%%DATA%%</script>
+<script>
+'use strict';
+const app = JSON.parse(document.getElementById('pva-app').textContent);
+const safeSize = 16384;
+const listSize = 3000;
+const isList = Array.isArray;
+const isText = value => typeof value === 'string';
+const isNumber = value => typeof value === 'number' || typeof value === 'boolean';
+const fail = message => { throw new Error(message); };
+const truth = value => value instanceof Map || value instanceof Set ? value.size > 0 : isList(value) ? value.length > 0 : Boolean(value);
+const sequence = value => isList(value) ? value : isText(value) ? Array.from(value) :
+  value instanceof Map || value instanceof Set ? Array.from(value.keys()) : fail('목록 또는 문자열이 필요합니다.');
+const hashable = value => isList(value) || value instanceof Map || value instanceof Set ?
+  fail('집합과 사전의 키에는 문자열 또는 숫자처럼 바뀌지 않는 값이 필요합니다.') :
+  typeof value === 'boolean' ? Number(value) : value;
+const numeric = value => {
+  if (!isNumber(value) || !Number.isFinite(Number(value))) fail('유한한 숫자가 필요합니다.');
+  return Number(value);
+};
+function converted(value) {
+  if (isText(value) && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) return numeric(Number(value));
+  return numeric(value);
+}
+function integer(value) {
+  const n = numeric(value);
+  if (!Number.isSafeInteger(n)) fail('정수가 필요합니다.');
+  return n;
+}
+function equal(a,b,budget = {steps: listSize * 3},depth = 0) {
+  if (a === b) return true;
+  if (depth > 16 || --budget.steps < 0) fail('비교하는 값이 너무 복잡합니다.');
+  if (isList(a) && isList(b)) return a.length === b.length && a.every((item, i) => equal(item,b[i],budget,depth + 1));
+  if (a instanceof Set && b instanceof Set) return a.size === b.size && Array.from(a).every(item => b.has(item));
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false;
+    for (const [key, value] of a) {
+      if (!b.has(key) || !equal(value,b.get(key),budget,depth + 1)) return false;
+    }
+    return true;
+  }
+  if (isNumber(a) && isNumber(b)) return Number(a) === Number(b);
+  return a === b;
+}
+function show(value, inside = false, depth = 0, budget = {size: safeSize}) {
+  if (depth > 12) fail('값이 너무 복잡합니다.');
+  function take(size) {
+    budget.size -= size;
+    if (budget.size < 0) fail('표시할 결과가 너무 깁니다.');
+  }
+  if (isList(value)) {
+    take(2 + Math.max(0, value.length - 1) * 2);
+    return '[' + value.map(item => show(item,true,depth + 1,budget)).join(', ') + ']';
+  }
+  if (value instanceof Set) {
+    if (!value.size) { take(5); return 'set()'; }
+    take(2 + (value.size - 1) * 2);
+    return '{' + Array.from(value, item => show(item,true,depth + 1,budget)).join(', ') + '}';
+  }
+  if (value instanceof Map) {
+    take(2 + value.size * 2 + Math.max(0,value.size - 1) * 2);
+    return '{' + Array.from(value, ([k,v]) => show(k,true,depth + 1,budget) + ': ' + show(v,true,depth + 1,budget)).join(', ') + '}';
+  }
+  let displayed;
+  if (value === null) displayed = inside ? 'None' : '';
+  else if (isText(value)) displayed = inside ? JSON.stringify(value) : value;
+  else if (typeof value === 'boolean') displayed = value ? 'True' : 'False';
+  else displayed = String(value);
+  take(displayed.length);
+  return displayed;
+}
+function checked(value) {
+  if ((isText(value) && value.length > safeSize) || (isList(value) && value.length > listSize) ||
+      ((value instanceof Map || value instanceof Set) && value.size > listSize)) fail('계산 결과가 너무 큽니다.');
+  if (typeof value === 'number' && !Number.isFinite(value)) fail('숫자 범위를 벗어났습니다.');
+  return value;
+}
+function compare(op, a, b) {
+  if (op === '==' || op === '!=') return op === '==' ? equal(a,b) : !equal(a,b);
+  if (op === 'in' || op === 'not in') {
+    const result = isText(b) ? b.includes(text(a)) : b instanceof Map || b instanceof Set ?
+      b.has(hashable(a)) : sequence(b).some(value => equal(a,value));
+    return op === 'in' ? result : !result;
+  }
+  if (isList(a) && isList(b)) {
+    for (let i = 0; i < Math.min(a.length,b.length); i++) {
+      if (!equal(a[i],b[i])) return compare(op,a[i],b[i]);
+    }
+    return compare(op,a.length,b.length);
+  }
+  if (!(isText(a) && isText(b)) && !(isNumber(a) && isNumber(b))) fail('같은 종류의 값을 비교하세요.');
+  if (op === '<') return a < b;
+  if (op === '<=') return a <= b;
+  if (op === '>') return a > b;
+  return a >= b;
+}
+function bin(op, a, b) {
+  if (op === '+' && isText(a) && isText(b)) return checked(a + b);
+  if (op === '+' && isList(a) && isList(b)) return checked(a.concat(b));
+  if (op === '*' && (isText(a) || isList(a) || isText(b) || isList(b))) {
+    const collection = isText(a) || isList(a) ? a : b;
+    const n = Math.max(0, integer(collection === a ? b : a));
+    if (n > listSize || n * collection.length > (isText(collection) ? safeSize : listSize)) fail('반복 횟수가 너무 큽니다.');
+    return isText(collection) ? collection.repeat(n) : Array.from({length:n}, () => collection).flat();
+  }
+  const left = numeric(a), right = numeric(b);
+  if (['/', '//', '%'].includes(op) && right === 0) fail('0으로 나눌 수 없습니다.');
+  if (op === '+') return checked(left + right);
+  if (op === '-') return checked(left - right);
+  if (op === '*') return checked(left * right);
+  if (op === '/') return checked(left / right);
+  if (op === '//') return checked(Math.floor(left / right));
+  if (op === '%') return checked(left - Math.floor(left / right) * right);
+  return checked(left ** right);
+}
+function limit(start, stop, step) {
+  const n = Math.max(0, Math.ceil((stop - start) / step));
+  if (!step || n > listSize) fail('반복 횟수가 너무 큽니다.');
+  return Array.from({length: n}, (_, i) => start + i * step);
+}
+function rounded(value, precision = 0) {
+  precision = integer(precision);
+  if (Math.abs(precision) > 12) fail('반올림 자릿수가 너무 큽니다.');
+  const scale = 10 ** precision, x = numeric(value) * scale, floor = Math.floor(x);
+  const result = x - floor === .5 ? (floor % 2 ? floor + 1 : floor) : Math.round(x);
+  return checked(result / scale);
+}
+function toInteger(value) {
+  if (value === undefined) return 0;
+  if (isText(value) && !/^[+-]?\d+$/.test(value.trim())) fail('정수 형식의 문자열이 필요합니다.');
+  const n = Math.trunc(converted(value));
+  if (!Number.isSafeInteger(n)) fail('정수 범위를 벗어났습니다.');
+  return n;
+}
+function call(name, args) {
+  const [a,b,c] = args;
+  switch (name) {
+    case 'str': return a === undefined ? '' : a === null ? 'None' : show(a);
+    case 'int': return toInteger(a);
+    case 'float': return a === undefined ? 0 : converted(a);
+    case 'bool': return truth(a);
+    case 'len': return sequence(a).length;
+    case 'abs': return Math.abs(numeric(a));
+    case 'round': return rounded(a,b);
+    case 'sum': return sequence(a).reduce((acc,e) => bin('+',acc,e), b === undefined ? 0 : b);
+    case 'min':
+    case 'max': {
+      const values = args.length === 1 ? sequence(a) : args;
+      if (!values.length) fail('비교할 값이 없습니다.');
+      return values.reduce((best,e) => compare(name === 'min' ? '<' : '>',e,best) ? e : best);
+    }
+    case 'list': return a === undefined ? [] : sequence(a).slice();
+    case 'set': return new Set(a === undefined ? [] : sequence(a).map(hashable));
+    case 'dict': {
+      if (a === undefined) return new Map();
+      if (a instanceof Map) return new Map(a);
+      return new Map(sequence(a).map(item => {
+        const pair = sequence(item);
+        if (pair.length !== 2) fail('사전 항목은 키와 값 두 개로 구성해야 합니다.');
+        return [hashable(pair[0]),pair[1]];
+      }));
+    }
+    case 'enumerate': return sequence(a).map((item,i) => [i + (b === undefined ? 0 : integer(b)), item]);
+    case 'reversed': return sequence(a).slice().reverse();
+    case 'all': return sequence(a).every(truth);
+    case 'any': return sequence(a).some(truth);
+    case 'zip': {
+      if (!args.length) return [];
+      const sources = args.map(sequence), count = Math.min(...sources.map(items => items.length));
+      if (count > listSize) fail('목록이 너무 깁니다.');
+      return Array.from({length:count}, (_,i) => sources.map(items => items[i]));
+    }
+    case 'range': return b === undefined ? limit(0,integer(a),1) : limit(integer(a),integer(b),c === undefined ? 1 : integer(c));
+  }
+  fail('지원하지 않는 함수입니다.');
+}
+function text(value) { if (!isText(value)) fail('문자열이 필요합니다.'); return value; }
+function method(name, value, args) {
+  const [a,b,c] = args;
+  if (name === 'append' && isList(value)) {
+    if (value.length >= listSize) fail('목록이 너무 깁니다.');
+    value.push(a);
+    return null;
+  }
+  if (name === 'extend' && isList(value)) {
+    const items = sequence(a).slice();
+    if (items.length + value.length > listSize) fail('목록이 너무 깁니다.');
+    value.push(...items);
+    return null;
+  }
+  if (value instanceof Set && name === 'add') { value.add(hashable(a)); checked(value); return null; }
+  if (value instanceof Set && name === 'discard') { value.delete(hashable(a)); return null; }
+  if (name === 'get' && value instanceof Map) {
+    const key = hashable(a);
+    return value.has(key) ? value.get(key) : b === undefined ? null : b;
+  }
+  if (value instanceof Map && ['keys','values','items'].includes(name)) {
+    return Array.from(name === 'items' ? value.entries() : name === 'keys' ? value.keys() : value.values());
+  }
+  if (name === 'count' && isList(value)) return value.filter(item => equal(item,a)).length;
+  const s = text(value);
+  switch (name) {
+    case 'strip': {
+      if (a === undefined) return s.trim();
+      const chars = Array.from(s), edges = new Set(Array.from(text(a)));
+      let lower = 0, upper = chars.length;
+      while (lower < upper && edges.has(chars[lower])) lower++;
+      while (upper > lower && edges.has(chars[upper - 1])) upper--;
+      return chars.slice(lower,upper).join('');
+    }
+    case 'upper': return s.toUpperCase();
+    case 'lower': return s.toLowerCase();
+    case 'startswith': return s.startsWith(text(a));
+    case 'endswith': return s.endsWith(text(a));
+    case 'isdigit': return /^\p{Nd}+$/u.test(s);
+    case 'isalpha': return /^\p{L}+$/u.test(s);
+    case 'find': {
+      const start = b === undefined ? 0 : integer(b);
+      if (start > s.length) return -1;
+      return s.indexOf(text(a), start < 0 ? Math.max(s.length + start,0) : start);
+    }
+    case 'splitlines': return s ? s.replace(/(?:\r\n|[\r\n])$/, '').split(/\r\n|[\r\n]/) : [];
+    case 'split': {
+      const whitespace = a === undefined || a === null;
+      const body = whitespace ? s.trim() : s, separator = whitespace ? /\s+/ : text(a);
+      if (!whitespace && !separator) fail('빈 구분자로 나눌 수 없습니다.');
+      if (whitespace && !body) return [];
+      if (b === undefined || b < 0) return body.split(separator);
+      const max = integer(b), chunks = [];
+      let tail = body;
+      for (let i = 0; i < max && i < listSize; i++) {
+        const found = whitespace ? tail.match(separator) : null;
+        const at = whitespace ? (found ? found.index : -1) : tail.indexOf(separator);
+        if (at < 0) break;
+        chunks.push(tail.slice(0,at));
+        tail = tail.slice(at + (whitespace ? found[0].length : separator.length));
+      }
+      return [...chunks,tail];
+    }
+    case 'join': {
+      const values = sequence(a).map(text), size = values.reduce((n,e) => n + e.length, 0);
+      if (size + Math.max(0, values.length - 1) * s.length > safeSize) fail('문자열이 너무 깁니다.');
+      return values.join(s);
+    }
+    case 'replace': {
+      const before = text(a), after = text(b), count = c === undefined ? -1 : integer(c);
+      if (!before) {
+        const chars = Array.from(s);
+        const n = Math.min(chars.length + 1, count < 0 ? Infinity : count);
+        if (s.length + n * after.length > safeSize) fail('문자열이 너무 깁니다.');
+        return chars.map((ch,i) => (i < n ? after : '') + ch).join('') + (chars.length < n ? after : '');
+      }
+      const pieces = s.split(before);
+      const n = Math.min(pieces.length - 1, count < 0 ? Infinity : count);
+      if (s.length + n * (after.length - before.length) > safeSize) fail('문자열이 너무 깁니다.');
+      return pieces.slice(0,n + 1).join(after) + (n < pieces.length - 1 ? before + pieces.slice(n + 1).join(before) : '');
+    }
+    case 'count': return a === '' ? Array.from(s).length + 1 : s.split(text(a)).length - 1;
+  }
+  fail('이 값에는 해당 기능을 사용할 수 없습니다.');
+}
+function position(value,index) {
+  const n = integer(index), i = n < 0 ? n + value.length : n;
+  if (i < 0 || i >= value.length) fail('목록 위치가 범위를 벗어났습니다.');
+  return i;
+}
+function slice(value, a, b, c) {
+  const list = sequence(value), n = list.length, step = c === null ? 1 : integer(c);
+  const bound = (v, fallback) => {
+    if (v === null) return fallback;
+    const i = integer(v), index = i < 0 ? n + i : i;
+    return step > 0 ? Math.min(n,Math.max(0,index)) : Math.min(n - 1,Math.max(-1,index));
+  };
+  const picked = !step ? fail('슬라이스의 간격은 0일 수 없습니다.') :
+    limit(bound(a,step > 0 ? 0 : n - 1),bound(b,step > 0 ? n : -1),step).map(i => list[i]);
+  return isText(value) ? picked.join('') : picked;
+}
+function format(value, pattern) {
+  if (!pattern) return show(value);
+  if (pattern === ',d') return integer(value).toLocaleString('en-US');
+  if (pattern.endsWith('d') && !pattern.startsWith(',')) {
+    const number = integer(value);
+    const width = Number(pattern.slice(0,-1)) || 0;
+    const displayed = String(Math.abs(number)).padStart(Math.max(0,width - (number < 0 ? 1 : 0)), pattern[0] === '0' ? '0' : ' ');
+    return (number < 0 ? '-' : '') + displayed;
+  }
+  const percentage = pattern.endsWith('%');
+  const digits = /\.(\d+)/.exec(pattern), count = digits ? Number(digits[1]) : pattern.endsWith('f') || percentage ? 6 : undefined;
+  const rendered = (numeric(value) * (percentage ? 100 : 1));
+  return (pattern.includes(',') ? rendered.toLocaleString('en-US',{minimumFractionDigits:count, maximumFractionDigits:count ?? 12}) :
+    count === undefined ? String(rendered) : rendered.toFixed(count)) + (percentage ? '%' : '');
+}
+function execute(program, scope) {
+  let fuel = 24000;
+  function tick() { if (--fuel < 0) fail('계산이 너무 복잡합니다. 입력을 줄여 주세요.'); }
+  function set(target,value) {
+    const [op,a,b] = target;
+    if (op === 'name') { scope[a] = value; return; }
+    if (op === 'unpack') {
+      const values = sequence(value);
+      if (a.length !== values.length) fail('묶음에 들어 있는 값의 개수가 다릅니다.');
+      a.forEach((item,i) => set(item,values[i]));
+      return;
+    }
+    const collection = evaluate(a), index = evaluate(b);
+    if (collection instanceof Map) {
+      collection.set(hashable(index),value); checked(collection); return;
+    }
+    if (!isList(collection)) fail('이 값의 원소를 바꿀 수 없습니다.');
+    collection[position(collection,index)] = value;
+  }
+  function evaluate(node) {
+    tick();
+    const [op,a,b,c,d] = node;
+    switch (op) {
+      case 'value': return a;
+      case 'name': return Object.hasOwn(scope,a) ? scope[a] : fail('값이 정의되지 않았습니다: ' + a);
+      case 'list': return a.map(evaluate);
+      case 'set_items': return new Set(a.map(item => hashable(evaluate(item))));
+      case 'dict': return new Map(a.map(([key,val]) => [hashable(evaluate(key)),evaluate(val)]));
+      case 'index': {
+        const value = evaluate(a), index = evaluate(b);
+        if (value instanceof Map) {
+          const key = hashable(index);
+          return value.has(key) ? value.get(key) : fail('해당 키가 없습니다.');
+        }
+        const items = sequence(value);
+        return items[position(items,index)];
+      }
+      case 'slice': return slice(evaluate(a),evaluate(b),evaluate(c),evaluate(d));
+      case 'bin': return bin(a,evaluate(b),evaluate(c));
+      case 'unary': return a === 'not' ? !truth(evaluate(b)) : (a === '-' ? -1 : 1) * numeric(evaluate(b));
+      case 'choice': return evaluate(truth(evaluate(a)) ? b : c);
+      case 'bool': {
+        let value;
+        for (const argument of b) {
+          value = evaluate(argument);
+          if (truth(value) !== (a === 'and')) break;
+        }
+        return value;
+      }
+      case 'compare': {
+        let left = evaluate(a);
+        return b.every(([mode, right]) => {
+          const value = evaluate(right), matches = compare(mode,left,value);
+          left = value;
+          return matches;
+        });
+      }
+      case 'call': return checked(call(a,b.map(evaluate)));
+      case 'method': return checked(method(a,evaluate(b),c.map(evaluate)));
+      case 'sort': {
+        const values = checked(sequence(evaluate(a)).slice());
+        const direction = truth(evaluate(b)) ? -1 : 1;
+        if (!c) return values.sort((left,right) => equal(left,right) ? 0 : compare('<',left,right) ? -direction : direction);
+        const [name,key] = c, hadName = Object.hasOwn(scope,name), old = scope[name];
+        try {
+          const pairs = values.map(item => { scope[name] = item; return [item,evaluate(key)]; });
+          return pairs.sort(([,left],[,right]) => equal(left,right) ? 0 : compare('<',left,right) ? -direction : direction)
+            .map(([item]) => item);
+        } finally {
+          if (hadName) scope[name] = old; else delete scope[name];
+        }
+      }
+      case 'format': return format(evaluate(a),b);
+      case 'join': {
+        let result = '';
+        for (const piece of a) result = checked(result + evaluate(piece));
+        return result;
+      }
+      case 'comprehension': {
+        const result = [];
+        for (const item of sequence(evaluate(b)).slice()) {
+          tick(); set(a,item);
+          if (d.every(test => truth(evaluate(test)))) result.push(evaluate(c));
+        }
+        return checked(result);
+      }
+    }
+    fail('지원하지 않는 표현입니다.');
+  }
+  function block(statements) {
+    for (const [op,a,b,c] of statements) {
+      tick();
+      if (op === 'set') { const value = evaluate(b); a.forEach(target => set(target,value)); }
+      if (op === 'do') evaluate(a);
+      if (op === 'if') {
+        const control = block(truth(evaluate(a)) ? b : c);
+        if (control) return control;
+      }
+      if (op === 'for') {
+        for (const item of sequence(evaluate(b)).slice()) {
+          tick(); set(a,item);
+          if (block(c) === 'break') break;
+        }
+      }
+      if (op === 'break' || op === 'continue') return op;
+    }
+  }
+  block(program);
+}
+
+document.getElementById('app-title').textContent = app.title;
+document.getElementById('description').textContent = app.description;
+const storageKey = 'pva.application.' + app.key + '.' + location.pathname;
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
+const controls = new Map();
+for (const field of app.fields) {
+  const wrapper = document.createElement('div');
+  const output = field.type === 'output';
+  const caption = document.createElement(output ? 'div' : 'label');
+  caption.textContent = field.label;
+  const element = document.createElement(['textarea','select','output'].includes(field.type) ? field.type : 'input');
+  element.dataset.field = field.id;
+  element.id = 'field-' + field.id;
+  if (output) {
+    caption.className = 'output-label';
+    caption.id = 'label-' + field.id;
+    element.setAttribute('aria-labelledby',caption.id);
+    element.setAttribute('aria-live','polite');
+  } else {
+    caption.htmlFor = element.id;
+  }
+  if (element.tagName === 'INPUT') {
+    element.type = field.type;
+    if (field.type === 'number') element.step = 'any';
+  }
+  if (field.type === 'select') {
+    for (const item of field.options) {
+      const option = document.createElement('option');
+      option.textContent = item; option.value = item; element.append(option);
+    }
+  }
+  if (['text','textarea'].includes(field.type)) element.maxLength = safeSize;
+  const initial = Object.hasOwn(saved,field.id) && isText(saved[field.id]) ? saved[field.id] : field.value;
+  if (output) element.textContent = initial; else element.value = initial;
+  wrapper.append(caption,element);
+  document.getElementById(output ? 'outputs' : 'inputs').append(wrapper);
+  controls.set(field.id,element);
+}
+function readings() {
+  return Object.fromEntries(app.fields.map(field => {
+    const element = controls.get(field.id);
+    return [field.id, field.type === 'output' ? element.textContent : element.value];
+  }));
+}
+function action(index) {
+  const before = readings(), values = Object.create(null);
+  const notice = document.getElementById('notice');
+  notice.textContent = '';
+  try {
+    for (const field of app.fields) {
+      const value = checked(before[field.id]);
+      values[field.id] = field.type === 'number' ? converted(value || '0') : value;
+    }
+    execute(app.actions[index].program,values);
+    const displayed = app.fields.map(field => {
+      const value = checked(show(values[field.id]));
+      if (field.type === 'select' && !field.options.includes(value)) fail(field.label + ' 선택지를 확인해 주세요.');
+      if (field.type === 'number' && value !== '') converted(value);
+      return value;
+    });
+    for (const [i,field] of app.fields.entries()) {
+      const element = controls.get(field.id);
+      if (field.type === 'output') element.textContent = displayed[i]; else element.value = displayed[i];
+    }
+    try { localStorage.setItem(storageKey,JSON.stringify(readings())); } catch {}
+  } catch (error) {
+    notice.textContent = error.message;
+  }
+}
+for (const [index,item] of app.actions.entries()) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.dataset.action = index; button.textContent = item.label;
+  button.addEventListener('click', () => action(index));
+  document.getElementById('actions').append(button);
+}
+document.querySelector('form').addEventListener('submit', event => event.preventDefault());
+</script>
+</body>
+</html>

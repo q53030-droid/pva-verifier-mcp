@@ -1,20 +1,28 @@
 """Builder-facing MCP tools. Each invocation owns an isolated run database."""
 import json
+import os
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Annotated, Literal, NotRequired, TypedDict
+from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
-from starlette.responses import JSONResponse
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app import InputError, validate
+from app import MAX_BODY, InputError, validate
 from engine import Engine
+from production_http import Production, production_path
+from production_service import execute_request
 import strict_json
 from puzzle_build import DIFFICULTIES, THEMES
 from puzzle_service import builder_delivery, game_from_link, produce_game, produce_revision
@@ -110,6 +118,97 @@ def _private_protocol_error(app: ASGIApp) -> ASGIApp:
     return middleware
 
 
+@lru_cache(maxsize=4)
+def _production(db):
+    return Production(db)
+
+
+_PRODUCTION_LOCK = Lock()
+
+
+def _configured_production():
+    db = os.environ.get("PVA_STATE_DB") or str(Path(__file__).with_name("runs.sqlite3"))
+    with _PRODUCTION_LOCK:
+        return _production(db)
+
+
+def _public_base():
+    base = os.environ.get("PVA_PUBLIC_BASE_URL", "")
+    if not base or any(ch.isspace() or ord(ch) < 32 or ch == "\\" for ch in base):
+        return None
+    try:
+        parsed = urlsplit(base)
+        port = parsed.port
+    except ValueError:
+        return None
+    loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
+            or parsed.path not in ("", "/") or "?" in base or "#" in base or port == 0
+            or (parsed.scheme != "https" and not (parsed.scheme == "http" and loopback))):
+        return None
+    return parsed.scheme + "://" + parsed.netloc
+
+
+async def _production_data(request):
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            raise InputError(403, "다른 출처의 요청은 허용하지 않습니다.") from None
+        if parsed.netloc != request.headers.get("Host") or parsed.scheme not in ("http", "https"):
+            raise InputError(403, "다른 출처의 요청은 허용하지 않습니다.")
+    try:
+        length = int(request.headers.get("Content-Length", "0"))
+    except ValueError:
+        raise InputError(400, "요청 크기가 잘못됐습니다.") from None
+    if not 0 <= length <= MAX_BODY:
+        raise InputError(413, "요청이 너무 큽니다.")
+    if request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise InputError(415, "Content-Type은 application/json이어야 합니다.")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_BODY:
+            raise InputError(413, "요청이 너무 큽니다.")
+        raw.extend(chunk)
+    try:
+        return strict_json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise InputError(400, "JSON 형식을 확인하세요.") from None
+
+
+def _production_web(app: ASGIApp) -> ASGIApp:
+    async def middleware(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not production_path(scope["path"]):
+            await app(scope, receive, send)
+            return
+        request = Request(scope, receive)
+        try:
+            if request.method not in ("GET", "POST"):
+                raise InputError(405, "지원하지 않는 요청 방식입니다.")
+            data = await _production_data(request) if request.method == "POST" else None
+
+            def handle():
+                production = _configured_production()
+                return production.handle(request.method, scope["path"], data, request.headers)
+
+            status, body, headers = await run_in_threadpool(handle)
+        except InputError as exc:
+            status, body, headers = exc.status, {"error": str(exc)}, {}
+        headers = {key.lower(): value for key, value in headers.items()}
+        headers.setdefault("cache-control", "no-store")
+        headers.setdefault("x-content-type-options", "nosniff")
+        if "set-cookie" in headers and scope["scheme"] == "https":
+            headers["set-cookie"] += "; Secure"
+        if isinstance(body, bytes):
+            response = Response(body, status, headers, media_type="text/html")
+        else:
+            response = JSONResponse(body, status, headers)
+        await response(scope, receive, send)
+
+    return middleware
+
+
 class BuilderMCP(FastMCP):
     async def list_tools(self):
         tools = await super().list_tools()
@@ -130,11 +229,13 @@ class BuilderMCP(FastMCP):
     def streamable_http_app(self):
         app = super().streamable_http_app()
         app.add_middleware(_private_protocol_error)
+        app.add_middleware(_production_web)
         return app
 
 
 mcp = BuilderMCP("PVA 검증", host="0.0.0.0", port=8000, stateless_http=True, json_response=True)
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+CREATE_ARTIFACT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 
 
 class Finding(TypedDict):
@@ -394,6 +495,25 @@ def revise_puzzle_game(
         return _game_error("invalid_input")
     except RuntimeError:
         return _game_error("generation_failed")
+
+
+@mcp.tool(annotations=CREATE_ARTIFACT, structured_output=False)
+async def fulfill_request(
+    brief: Annotated[str, Field(strict=True, min_length=1, max_length=2000, description=(
+        "자연어 요청. 짧은 요청에 답하거나, 필요한 역할과 순서를 계획하여 브라우저에서 쓸 도구를 제작한다."
+    ))],
+) -> dict:
+    """목표에 맞게 팀을 구성하고 검증된 HTML 도구와 작업 기록을 반환한다."""
+    base = _public_base()
+
+    def fulfill():
+        production = _configured_production()
+        return execute_request(production.store, brief, allow_publish=base is not None)
+
+    result = await run_in_threadpool(fulfill)
+    if result.get("artifact_url"):
+        result = {**result, "artifact_url": base + result["artifact_url"], "download_url": base + result["download_url"]}
+    return result
 
 
 def _game_error(status):

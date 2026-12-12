@@ -11,6 +11,7 @@ from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
 from engine import Engine
+from production_http import Production, production_path
 from puzzle_service import PUBLIC_PLAYER, play_link, produce_game, produce_revision
 import workers
 
@@ -78,6 +79,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, engine):
         self.engine = engine
+        self.production = Production(engine.db)
         self.active = set()
         self.errors = {}
         self.lock = Lock()
@@ -107,7 +109,7 @@ class Server(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     server_version = "BeMyAgent/1"
 
-    def reply(self, status, body, mime="application/json; charset=utf-8"):
+    def reply(self, status, body, mime="application/json; charset=utf-8", headers=None):
         if not isinstance(body, bytes):
             body = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
@@ -115,6 +117,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -142,9 +146,17 @@ class Handler(BaseHTTPRequestHandler):
             origin = urlsplit(self.headers["Origin"])
             if origin.netloc != self.headers.get("Host") or origin.scheme not in ("http", "https"):
                 raise InputError(403, "다른 출처의 요청은 허용하지 않습니다.")
+        if production_path(path):
+            data = self.json_body() if post else None
+            status, body, headers = self.server.production.handle(self.command, path, data, self.headers)
+            if path == "/" and isinstance(body, bytes):
+                tools = '<nav aria-label="기존 도구"><a href="/studio">퍼즐 제작실</a><a href="/verify">검증 콘솔</a></nav>'
+                body = body.replace(b"<!--local-tools-->", tools.encode())
+            mime = headers.pop("Content-Type", "application/json; charset=utf-8")
+            return self.reply(status, body, mime, headers)
         if not post and path == "/verify":
             return self.reply(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
-        if not post and path in ("/", "/studio"):
+        if not post and path == "/studio":
             return self.reply(200, (ROOT / "puzzle_studio.html").read_bytes(), "text/html; charset=utf-8")
         if post and path in ("/api/games", "/api/games/revise"):
             data = self.json_body()

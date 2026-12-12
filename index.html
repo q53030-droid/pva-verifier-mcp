@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Be My Agent · 실행 콘솔</title>
+<style>
+:root{color-scheme:light;font-family:"Malgun Gothic",system-ui,sans-serif;color:#17282d;background:#f4f5ef;accent-color:#146650}
+*{box-sizing:border-box}body{margin:0}header{background:#123e37;color:white;padding:25px max(5vw,20px);display:flex;align-items:center;gap:14px}header b{font-size:21px;letter-spacing:-1px}header span{border-left:1px solid #729089;padding-left:14px;color:#d7eee1}main{max-width:1280px;margin:32px auto;padding:0 20px;display:grid;gap:24px;grid-template-columns:minmax(245px,320px) minmax(0,1fr);align-items:start}.panel{background:#fff;border:1px solid #d2dbd4;border-radius:10px;padding:23px;margin-bottom:16px}h1,h2,h3{margin:0 0 14px}h1{font-size:25px}h2{font-size:19px}h3{font-size:15px}label{display:block;font-size:14px;font-weight:600;margin:14px 0 5px}select,textarea,button{font:inherit}select,textarea{width:100%;border:1px solid #aebeb7;border-radius:5px;padding:9px}textarea{resize:vertical;min-height:78px}.inline{display:flex;align-items:center;gap:7px}button{border:0;border-radius:5px;padding:10px 15px;background:#155b48;color:white;cursor:pointer}button:disabled{opacity:.55}form button{margin-top:12px;width:100%}.history{display:block;width:100%;text-align:left;margin:4px 0;background:#f2f6f0;color:#273e35}.history[aria-current=true]{box-shadow:inset 3px 0 #19745c}small,.muted{color:#53645f}.pill{display:inline-block;margin:3px 5px 4px 0;padding:3px 8px;border-radius:14px;background:#e5efdf;font-size:13px}article{border-top:1px solid #d6dfd8;padding:14px 0}summary{cursor:pointer;color:#215847}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f6f3;padding:12px;max-height:360px;overflow:auto;border-radius:5px;font-size:13px}p{line-height:1.6;margin:8px 0}.err{color:#9e2923}.empty{color:#586e66}button:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:3px solid #bd8c29;outline-offset:2px}@media(max-width:760px){main{grid-template-columns:1fr;margin:16px auto;gap:0}.panel{padding:16px}}
+#advanced{margin-top:16px}
+#graph{min-height:225px;font-family:monospace}
+#fields,.artifact-name{width:100%;font:inherit;border:1px solid #aebeb7;border-radius:5px;padding:8px}
+.artifact{margin:8px 0 14px}
+.artifact-head{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+form .artifact-remove{width:auto;margin:0;padding:8px;white-space:nowrap}
+form .secondary{width:auto;padding:7px 10px;background:#edf5ef;color:#215847}
+#addArtifact{margin-top:0}
+.evidence-table{overflow-x:auto;margin:12px 0}
+.evidence-table table{border-collapse:collapse;width:100%;font-size:14px}
+.evidence-table caption{text-align:left;font-weight:600;margin-bottom:6px}
+.evidence-table th,.evidence-table td{border-bottom:1px solid #d6dfd8;padding:8px;text-align:left;vertical-align:top}
+.evidence-table td:first-child{min-width:180px;overflow-wrap:anywhere;white-space:pre-line;font-family:monospace}
+header a{margin-left:auto;color:#fff;text-underline-offset:4px}
+</style></head><body><header><b>Be My Agent</b><span>오케스트레이션 콘솔</span><a href="/studio">게임 제작실 열기</a></header>
+<main>
+<aside>
+ <section class="panel">
+  <h2>새 실행</h2>
+  <form id="form">
+   <label for="sample">실행 유형</label>
+   <select id="sample">
+    <optgroup label="대표 실행">
+     <option value="workflow" selected>목표와 자료로 검증 계획 만들기</option>
+     <option value="broken">변경 검토와 구버전 데이터 검증</option>
+    </optgroup>
+    <optgroup label="추가 사례">
+     <option value="fixed">저장 형식 변경 · 수정본</option>
+     <option value="simple">안내 문구 변경</option>
+     <option value="custom">직접 입력 · 필드 호환성 검사</option>
+    </optgroup>
+   </select>
+   <label for="goal">목표</label>
+   <textarea id="goal" maxlength="2000" required>안내문에 새 장소와 시작 시간이 적혀 있는지, 일정표의 장소와 시간이 각각 405호와 14:00인지 확인해 줘.</textarea>
+   <div id="workflow">
+    <label id="artifactsLabel">자료</label>
+    <div id="artifacts" role="group" aria-labelledby="artifactsLabel"></div>
+    <button id="addArtifact" type="button" class="secondary">자료 추가</button>
+   </div>
+   <p id="releaseHint" class="muted" hidden><small>모델이 저장 형식 변경을 검토하고, 실행 검증이 구버전 레코드와 현재 형식의 읽기 결과를 확인합니다.</small></p>
+   <details id="advanced">
+    <summary>고급 설정</summary>
+    <div id="custom" hidden>
+     <label for="fields">읽을 필드 (우선순위순)</label>
+     <input id="fields" value="display_name, name">
+     <label for="cases">검증 사례 (JSON)</label>
+     <textarea id="cases" spellcheck="false">[{"record":{"name":"민서"},"expected":"민서"}]</textarea>
+    </div>
+    <div id="graphOptions">
+     <label id="autoOptions" class="inline"><input type="checkbox" id="derive" checked>목표와 자료에서 검증 기준 자동 설계</label>
+     <label for="graph">자료·완료 조건·작업 계획 (JSON)</label>
+     <textarea id="graph" spellcheck="false"></textarea>
+    </div>
+    <label for="mode">작업자 모드</label>
+    <select id="mode"><option value="model" selected>실제 AI 모델</option><option value="rules">규칙 기반 시연</option></select>
+    <p id="modelHint"><small>모델이 연결되지 않으면 실행이 실패합니다. 서버의 BMA_PROVIDER 또는 BMA_MODEL_URL, BMA_MODEL, BMA_API_KEY 설정을 확인하세요.</small></p>
+    <label class="inline"><input id="fault" type="checkbox">첫 작업 실패 후 복구 시연</label>
+   </details>
+   <button id="start" type="submit">실행 시작</button>
+  </form>
+  <p id="error" class="err" role="alert"></p>
+ </section>
+ <section class="panel"><h2>실행 기록</h2><div id="history"></div></section>
+</aside>
+<section id="result" class="panel" aria-label="실행 상세"><h1>검증 결과</h1><p class="empty">새 실행을 시작하거나 이전 기록을 선택하세요.</p></section>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const node=(name,text,cls)=>{const n=document.createElement(name);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n};
+const print=v=>typeof v==='string'?v:JSON.stringify(v,null,2);
+function details(label, data, key) {
+ const element = node('details');
+ element.dataset.key = key;
+ element.append(node('summary', label), node('pre', print(data)));
+ return element;
+}
+let current = null, poll = null, revision = 0;
+let historyPoll = null, historyRevision = 0;
+const retryDelay = failures => Math.min(8000, 500 * 2 ** Math.min(failures, 4));
+async function api(path,options){const response=await fetch(path,options);const data=await response.json();if(!response.ok)throw Error((data.error||response.statusText)+(data.resume_at?' 재개 가능 '+new Date(data.resume_at).toLocaleString('ko-KR'):''));return data}
+const post=(data, rawFields)=>({method:'POST',headers:{'Content-Type':'application/json'},body:jsonWithRawFields(data, rawFields)});
+const roles={requirements:"요구사항 검토",compatibility:"호환성 검토",legacy_qa:"레코드 읽기 QA"};
+const roleResponsibilities = {
+ requirements: '변경 명세가 요구사항을 충족하는지 검토합니다.',
+ compatibility: '변경 후에도 기존 레코드를 읽을 수 있는지 검토합니다.',
+ legacy_qa: '실제 레코드를 읽어 반환값이나 오류를 기록하고 기대값과 비교합니다.'
+};
+const events={criteria_derived:"모델이 검증 기준 설계",run_created:"실행 접수",run_started:"실행 시작",run_finished:"실행 종료",run_resumed:"실행 재개",plan_created:"초기 계획 수립",plan_updated:"검증 계획 갱신",task_scheduled:"작업 배정",task_started:"작업 시작",task_finished:"작업 완료",task_retry:"재시도 예약",task_interrupted:"중단된 시도 감지"};
+const states={passed:'통과',error:'오류',pending:'대기',queued:'대기',running:'실행 중',completed:'완료',finished:'완료',failed:'실패',blocked:'보류',pass:'통과',fail:'실패',concern:'검증 필요',succeeded:'성공'};
+const state=s=>states[s]||s||'대기';
+function renderRecordEvidence(evidence) {
+ const container = node('div', undefined, 'evidence-table');
+ const table = node('table');
+ const header = node('thead');
+ const columns = node('tr');
+ for (const title of ['입력 레코드', '기대값', '실제값 또는 오류', '판정']) {
+  const cell = node('th', title);
+  cell.scope = 'col';
+  columns.append(cell);
+ }
+ header.append(columns);
+ const body = node('tbody');
+ for (const test of evidence) {
+  const row = node('tr');
+  for (const value of [JSON.stringify(test.input), print(test.expected), print(test.actual)]) {
+   row.append(node('td', value));
+  }
+  row.append(node('td', test.passed ? '통과' : '실패', test.passed ? undefined : 'err'));
+  body.append(row);
+ }
+ table.append(node('caption', '입력별 실행 증거'), header, body);
+ container.append(table);
+ return container;
+}
+function refreshHistory() {
+ clearTimeout(historyPoll);
+ const request = ++historyRevision;
+ async function load(failures = 0) {
+  try {
+   const rows = await api('/api/runs?view=summary');
+   if (request !== historyRevision) return;
+   const history = el('history');
+   history.replaceChildren();
+   for (const row of rows) {
+    const button = node('button', (row.goal || row.id) + ' · ' + state(row.status), 'history');
+    button.type = 'button';
+    button.setAttribute('aria-current', row.id === current);
+    button.onclick = () => select(row.id);
+    history.append(button);
+   }
+   if (!rows.length) history.append(node('small', '아직 실행 기록이 없습니다.'));
+  } catch {
+   if (request === historyRevision) {
+    if (!el('history').children.length) el('history').append(node('small', '실행 기록을 다시 불러오는 중입니다.'));
+    historyPoll = setTimeout(() => load(failures + 1), retryDelay(failures));
+   }
+  }
+ }
+ load();
+}
+function render(row){
+const root=el('result');
+const openDetails = new Set(root.dataset.run === row.id
+ ? [...root.querySelectorAll('details[open]')].map(item => item.dataset.key)
+ : []);
+root.dataset.run = row.id;
+root.replaceChildren(node('h1',row.payload?.goal||'검증 결과'),node('span',state(row.status),'pill'),node('span',row.payload?.mode==='model'?'실제 AI 모델':'규칙 기반 시연','pill'));root.append(node('p','실행 '+row.id,'muted'));
+const failure = row.events?.findLast(event => event.type === 'run_finished')?.data?.reason;
+if (row.execution_error || failure) root.append(node('p', row.execution_error || failure, 'err'));
+if(!row.active&&['pending','queued','running','interrupted'].includes(row.status)){const b=node('button','작업 재개');if(row.lease_until*1000>Date.now()){b.disabled=true;root.append(node('p','다른 실행기에서 작업 중 · 재개 가능 '+new Date(row.lease_until*1000).toLocaleString('ko-KR'),'muted'))}b.onclick=async()=>{try{await api('/api/runs/'+row.id+'/resume',post({}));await select(row.id)}catch(e){el('error').textContent=e.message}};root.append(b)}
+if(row.decision)root.append(node('h2','최종 판단'),node('p',({pass:'이번 검증 범위 통과',hold:'이번 검증 범위에서 보류',incomplete:'검증 미완료'})[row.decision]||row.decision));
+if(row.events?.some(ev=>ev.type==='criteria_derived')){
+ root.append(node('h2','모델이 설계한 검증 기준'));
+ for(const c of row.payload.criteria||[])root.append(node('p',c.description+' · '+c.artifact+(c.deps?.length?' · 선행 '+c.deps.join(', '):'')));
+}
+if(row.payload?.sample==='workflow')root.append(details('입력 자료와 검증 기준',{artifacts:row.payload.artifacts,criteria:row.payload.criteria},'inputs'));if(row.payload?.sample==='custom')root.append(node('p','직접 입력한 필드 우선순위와 검증 사례 '+row.payload.cases.length+'건에 대한 결과입니다.','muted'));root.append(node('h2','검증 작업'));
+for (const task of row.tasks || []) {
+ const article = node('article');
+ const [phase, key] = (task.role || '').split(':');
+ const criterion = row.payload?.criteria?.find(c => c.id === key);
+ const title = criterion
+  ? criterion.description + ' · ' + (phase === 'verify' ? '실행 검증' : '독립 검토')
+  : roles[task.role] || task.role || task.id;
+ article.append(node('h3', title), node('span', state(task.status), 'pill'));
+ if (criterion?.deps?.length) article.append(node('small', '선행 기준 ' + criterion.deps.join(', ')));
+ article.append(node('span', '시도 ' + task.attempts + '회', 'pill'));
+ const responsibility = roleResponsibilities[task.role];
+ if (responsibility) article.append(node('p', responsibility, 'muted'));
+ if (task.result?.detail) article.append(node('p', print(task.result.detail)));
+ const evidence = task.result?.evidence;
+ if (task.role === 'legacy_qa' && Array.isArray(evidence)) {
+  article.append(renderRecordEvidence(evidence));
+ } else if (evidence) {
+  const label = phase === 'verify' ? '실행 근거' : '검토 근거';
+  article.append(details(label, evidence, 'evidence:' + task.id));
+ }
+ article.append(details('작업 상세', task, 'task:' + task.id));
+ root.append(article);
+}
+if(!(row.tasks||[]).length)root.append(node('p','작업 계획을 기다리고 있습니다.','muted'));
+root.append(node('h2','진행 기록'));for(const ev of row.events||[]){const a=node('article');a.append(node('strong',events[ev.type]||ev.type||'이벤트'),node('p',ev.data?.reason||ev.data?.role||ev.data?.roles?.map(r=>roles[r]||r).join(' · ')||''),details('기록 보기',ev,'event:'+ev.id));root.append(a)}
+for (const item of root.querySelectorAll('details')) item.open = openDetails.has(item.dataset.key);
+}
+async function select(id) {
+ current = id;
+ const version = ++revision;
+ clearTimeout(poll);
+ el('error').textContent = '';
+ refreshHistory();
+ let fingerprint = '', status = '', failures = 0, pollingError = '';
+ async function update() {
+  try {
+   const row = await api('/api/runs/' + encodeURIComponent(id));
+   if (version !== revision) return;
+   if (pollingError && el('error').textContent === pollingError) el('error').textContent = '';
+   failures = 0;
+   const nextFingerprint = JSON.stringify(row);
+   if (nextFingerprint !== fingerprint || (!row.active && row.status === 'running')) {
+    render(row);
+    fingerprint = nextFingerprint;
+   }
+   if (row.status !== status) {
+    status = row.status;
+    refreshHistory();
+   }
+   if (row.active || (row.status === 'running' && row.lease_until * 1000 > Date.now())) {
+    poll = setTimeout(update, row.active ? 550 : 1000);
+   }
+  } catch (error) {
+   if (version !== revision) return;
+   pollingError = error.message + ' 상세를 다시 불러오는 중입니다.';
+   el('error').textContent = pollingError;
+   poll = setTimeout(update, retryDelay(failures++));
+  }
+ }
+ await update();
+}
+function updateOptions() {
+ const sample = el('sample').value;
+ const workflow = sample === 'workflow';
+ const model = el('mode').value === 'model';
+ el('workflow').hidden = !workflow;
+ el('graphOptions').hidden = !workflow;
+ el('custom').hidden = sample !== 'custom';
+ el('releaseHint').hidden = !['broken', 'fixed'].includes(sample);
+ el('autoOptions').style.display = model ? 'flex' : 'none';
+ el('modelHint').hidden = !model;
+ if (sample === 'custom') el('advanced').open = true;
+}
+el('mode').onchange = updateOptions;
+const goal = el('goal');
+const workflowGoal = goal.value;
+const releaseGoal = '이 변경을 배포할 수 있는지 검증해 줘.';
+let goalEdited = false;
+goal.addEventListener('input', () => { goalEdited = true; });
+el('sample').onchange = () => {
+ updateOptions();
+ if (!goalEdited) goal.value = el('sample').value === 'workflow' ? workflowGoal : releaseGoal;
+};
+
+function jsonWithRawFields(data, rawFields = {}, indent) {
+ const plain = JSON.stringify(data, null, indent);
+ const fragments = Object.entries(rawFields).map(([name, text]) => `${JSON.stringify(name)}: ${text}`);
+ if (!fragments.length) return plain;
+ const parts = [plain.slice(1, -1).trimEnd(), ...fragments].filter(Boolean);
+ return `{${parts.join(indent ? ',\n  ' : ',')}${indent ? '\n' : ''}}`;
+}
+
+function rawCriteria(text) {
+ // The caller has already validated the JSON. Scan top-level delimiters only.
+ const tokens = text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\],:]/g);
+ let depth = 0;
+ let property = false;
+ let criteriaKey = false;
+ let start;
+ let value;
+ for (const {0: token, index} of tokens) {
+  if (depth === 1 && (token === ',' || token === '}')) {
+   if (start !== undefined) value = text.slice(start, index).trim();
+   start = undefined;
+   property = token === ',';
+  } else if (depth === 1 && property && token.startsWith('"')) {
+   criteriaKey = JSON.parse(token) === 'criteria';
+   property = false;
+  } else if (depth === 1 && token === ':' && criteriaKey) {
+   start = index + 1;
+   criteriaKey = false;
+  }
+  if (token === '{' || token === '[') {
+   depth++;
+   if (depth === 1) property = true;
+  } else if (token === '}' || token === ']') depth--;
+ }
+ return value;
+}
+
+function graphInput() {
+ const text = el('graph').value;
+ const graph = JSON.parse(text);
+ if (!graph || typeof graph !== 'object' || Array.isArray(graph)
+     || Object.keys(graph).some(key => !['artifacts', 'criteria'].includes(key))
+     || !graph.artifacts || typeof graph.artifacts !== 'object' || Array.isArray(graph.artifacts)
+     || Object.values(graph.artifacts).some(text => typeof text !== 'string')) {
+  throw Error('JSON의 artifacts에는 자료 이름과 본문을 입력하고, 완료 조건은 criteria에 입력하세요.');
+ }
+ return {artifacts: graph.artifacts, criteria: rawCriteria(text)};
+}
+
+function writeGraph({artifacts, criteria}) {
+ el('graph').value = jsonWithRawFields({artifacts}, criteria === undefined ? {} : {criteria}, 2);
+}
+
+function renderArtifacts(artifacts) {
+ const list = el('artifacts');
+ list.replaceChildren();
+ for (const [name, text] of Object.entries(artifacts)) {
+  const item = node('div', undefined, 'artifact');
+  const heading = node('div', undefined, 'artifact-head');
+  const field = node('input', undefined, 'artifact-name');
+  field.value = name;
+  field.maxLength = 40;
+  field.setAttribute('aria-label', '자료 이름');
+  const remove = node('button', '삭제', 'artifact-remove secondary');
+  remove.type = 'button';
+  remove.disabled = Object.keys(artifacts).length === 1;
+  const body = node('textarea');
+  body.value = text;
+  body.maxLength = 6000;
+  body.setAttribute('aria-label', name + ' 본문');
+  field.oninput = body.oninput = syncArtifactsToJson;
+  remove.onclick = () => {
+   if (!syncArtifactsToJson()) return;
+   const graph = graphInput();
+   delete graph.artifacts[field.value];
+   writeGraph(graph);
+   renderArtifacts(graph.artifacts);
+  };
+  heading.append(field, remove);
+  item.append(heading, body);
+  list.append(item);
+ }
+ el('addArtifact').disabled = list.children.length >= 8;
+}
+
+function syncArtifactsToJson() {
+ try {
+  const graph = graphInput();
+  const entries = [...el('artifacts').children].map(item => [
+   item.querySelector('input').value, item.querySelector('textarea').value
+  ]);
+  if (new Set(entries.map(([name]) => name)).size !== entries.length) throw Error('자료 이름은 서로 달라야 합니다.');
+  graph.artifacts = Object.fromEntries(entries);
+  writeGraph(graph);
+  el('error').textContent = '';
+  return true;
+ } catch (error) {
+  el('error').textContent = error.message;
+  return false;
+ }
+}
+
+el('graph').oninput = () => {
+ try {
+  renderArtifacts(graphInput().artifacts);
+  el('error').textContent = '';
+ } catch {
+  // Keep the previous form visible while the JSON is being edited.
+ }
+};
+el('addArtifact').onclick = () => {
+ if (!syncArtifactsToJson()) return;
+ const graph = graphInput();
+ let index = 1;
+ while (Object.hasOwn(graph.artifacts, 'source' + index)) index++;
+ graph.artifacts['source' + index] = '';
+ writeGraph(graph);
+ renderArtifacts(graph.artifacts);
+ el('artifacts').lastElementChild.querySelector('input').focus();
+};
+el('graph').value=JSON.stringify({
+ artifacts:{notice:'행사 장소는 405호이며 오후 2시에 시작합니다.', schedule:'{"room":"405호","start":"14:00"}'},
+ criteria:[
+  {id:'notice',description:'안내문의 새 장소 확인',artifact:'notice',check:'contains',expected:'405호'},
+  {id:'notice_time',description:'안내문의 시작 시간 확인',artifact:'notice',check:'contains',expected:'오후 2시'},
+  {id:'time',description:'일정표의 시작 시간 확인',artifact:'schedule',check:'json_field',path:['start'],expected:'14:00'},
+  {id:'room',description:'일정표의 행사 장소 확인',artifact:'schedule',check:'json_field',path:['room'],expected:'405호'}
+ ]
+},null,2);
+renderArtifacts(graphInput().artifacts);
+updateOptions();
+
+function startRequest() {
+ const sample = el('sample').value;
+ const mode = el('mode').value;
+ const data = {goal: el('goal').value, sample, mode, inject_failure: el('fault').checked};
+ if (sample === 'workflow') {
+  if (!syncArtifactsToJson()) throw Error(el('error').textContent);
+  const {artifacts, criteria} = graphInput();
+  const derive = mode === 'model' && el('derive').checked;
+  return post({...data, artifacts}, criteria !== undefined && !derive ? {criteria} : {});
+ }
+ if (sample === 'custom') {
+  const cases = el('cases').value.trim();
+  JSON.parse(cases);
+  const fields = el('fields').value.split(',').map(s => s.trim());
+  return post({...data, fields}, {cases});
+ }
+ return post(data);
+}
+el('form').onsubmit=async e=>{e.preventDefault();el('start').disabled=true;try{const row=await api('/api/runs',startRequest());await select(row.id)}catch(error){el('error').textContent=error.message}finally{el('start').disabled=false}};
+refreshHistory();
+</script></body></html>

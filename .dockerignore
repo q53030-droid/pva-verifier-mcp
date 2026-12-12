@@ -12,3 +12,10 @@
 !puzzle_render.py
 !puzzle_player.html
 !puzzle_demo.json
+!production*.py
+!production_home.html
+!dynamic_*.py
+!portable_*.py
+!portable_app.html
+!poll_*.py
+!poll_page.html

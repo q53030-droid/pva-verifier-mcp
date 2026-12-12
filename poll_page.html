@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>%%TITLE%%</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+      color: #1a2032;
+      background: #eeede7;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+    main {
+      width: min(100% - 2rem, 37rem);
+      margin: clamp(1rem, 7vh, 5rem) auto;
+      background: #fffcf5;
+      border: 1px solid #d9d6cc;
+      border-radius: 1.25rem;
+      padding: clamp(1.2rem, 5vw, 2.6rem);
+    }
+    h1, h2, p { margin: 0; overflow-wrap: anywhere; }
+    h1 { font-size: clamp(1.65rem, 5vw, 2.5rem); line-height: 1.25; }
+    h2, legend { font-size: 1.05rem; font-weight: 750; }
+    #poll-status { margin-top: .8rem; color: #535a6d; }
+    #notice { min-height: 1.5em; margin-top: .75rem; color: #8c312b; }
+    fieldset { padding: 0; margin: 0; border: 0; min-inline-size: 0; }
+    legend { margin-bottom: .75rem; }
+    .choice {
+      display: flex;
+      gap: .65rem;
+      align-items: center;
+      min-height: 3.2rem;
+      padding: .75rem;
+      margin-bottom: .6rem;
+      border: 1px solid #d9d6cc;
+      border-radius: .65rem;
+      overflow-wrap: anywhere;
+    }
+    fieldset:not(:disabled) .choice { cursor: pointer; }
+    .choice:has(:checked) { border-color: #36326a; background: #efedfc; }
+    input { accent-color: #36326a; width: 1.15rem; height: 1.15rem; flex: none; }
+    button {
+      width: 100%;
+      min-height: 3rem;
+      padding: .65rem .85rem;
+      border: 1px solid #36326a;
+      border-radius: .65rem;
+      font: inherit;
+      font-weight: 750;
+      background: #36326a;
+      color: white;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .6; cursor: default; }
+    button:focus-visible, input:focus-visible { outline: 3px solid #c97b30; outline-offset: 3px; }
+    #close-btn { margin-top: .95rem; background: transparent; color: #36326a; }
+    #results-list { list-style: none; margin: .9rem 0 0; padding: 0; }
+    #results-list li { margin-top: .75rem; }
+    .result-line { display: flex; justify-content: space-between; gap: 1rem; }
+    .result-line span:first-child { overflow-wrap: anywhere; }
+    .result-line span:last-child { flex: none; }
+    progress { width: 100%; accent-color: #5a50a3; }
+  </style>
+</head>
+<body>
+  <main aria-labelledby="poll-title">
+    <h1 id="poll-title">%%TITLE%%</h1>
+    <p id="poll-status" role="status">투표 상태를 확인하는 중입니다.</p>
+    <p id="notice" role="alert"></p>
+    <form id="vote-form">
+      <fieldset disabled>
+        <legend>작품 하나를 선택해 주세요</legend>
+        %%OPTIONS%%
+        <button type="submit">투표하기</button>
+      </fieldset>
+    </form>
+    <button type="button" id="close-btn" hidden disabled>투표 마감</button>
+    <section id="results" aria-labelledby="results-title" hidden>
+      <h2 id="results-title">투표 결과</h2>
+      <ul id="results-list"></ul>
+    </section>
+    <noscript>투표하려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
+  </main>
+  <script>
+    const pollId = location.pathname.split("/").pop();
+    const api = "/api/polls/" + encodeURIComponent(pollId);
+    const voteForm = document.querySelector("#vote-form");
+    const fieldset = voteForm.querySelector("fieldset");
+    const closeButton = document.querySelector("#close-btn");
+    const status = document.querySelector("#poll-status");
+    const notice = document.querySelector("#notice");
+    const results = document.querySelector("#results");
+    const resultsList = document.querySelector("#results-list");
+    let state;
+    let pending = false;
+    let revision = 0;
+
+    async function request(action = "", data) {
+      const config = data === undefined ? {} : {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      };
+      const response = await fetch(api + action, config);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "요청을 처리하지 못했습니다.");
+      return payload;
+    }
+
+    function showResults() {
+      const total = state.counts.reduce((sum, count) => sum + count, 0);
+      resultsList.replaceChildren(...state.options.map((option, index) => {
+        const item = document.createElement("li");
+        const line = document.createElement("div");
+        line.className = "result-line";
+        const label = document.createElement("span");
+        label.textContent = option;
+        const count = document.createElement("span");
+        count.textContent = state.counts[index] + "표";
+        line.append(label, count);
+        const bar = document.createElement("progress");
+        bar.max = total || 1;
+        bar.value = state.counts[index];
+        bar.setAttribute("aria-hidden", "true");
+        item.append(line, bar);
+        return item;
+      }));
+      results.hidden = false;
+    }
+
+    function render() {
+      const managerToken = new URLSearchParams(location.hash.slice(1)).get("manage");
+      fieldset.disabled = !state || pending || state.closed || state.already_voted;
+      closeButton.disabled = !state || pending || state.closed;
+      closeButton.hidden = !managerToken || Boolean(state?.closed);
+      if (!state) return;
+      voteForm.hidden = state.closed || state.already_voted;
+      if (state.closed) {
+        status.textContent = "투표가 마감됐습니다.";
+        showResults();
+      } else if (state.already_voted) {
+        status.textContent = "투표를 완료했습니다. 결과는 마감 후 공개됩니다.";
+      } else {
+        status.textContent = "투표가 진행 중입니다. 결과는 마감 후 공개됩니다.";
+      }
+    }
+
+    async function refresh() {
+      if (pending || state?.closed) return;
+      const at = revision;
+      try {
+        const latest = await request();
+        if (revision !== at) return;
+        state = latest;
+        const connectionNotice = "투표 상태를 불러오지 못했습니다. 다시 연결하는 중입니다.";
+        if (notice.textContent === connectionNotice) notice.textContent = "";
+        render();
+      } catch {
+        if (revision === at && !state) {
+          notice.textContent = "투표 상태를 불러오지 못했습니다. 다시 연결하는 중입니다.";
+        }
+      }
+    }
+
+    async function submit(action, data) {
+      if (pending) return;
+      pending = true;
+      revision += 1;
+      notice.textContent = "";
+      render();
+      try {
+        state = await request(action, data);
+      } catch (error) {
+        notice.textContent = error.message;
+      } finally {
+        pending = false;
+        render();
+        refresh();
+      }
+    }
+
+    voteForm.addEventListener("submit", event => {
+      event.preventDefault();
+      const selection = new FormData(voteForm).get("option");
+      if (selection !== null) submit("/vote", { option: Number(selection) });
+    });
+    closeButton.addEventListener("click", () => {
+      if (confirm("투표를 마감하고 공개 결과를 표시할까요?")) {
+        const managerToken = new URLSearchParams(location.hash.slice(1)).get("manage");
+        submit("/close", { token: managerToken });
+      }
+    });
+    addEventListener("hashchange", render);
+    render();
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>
