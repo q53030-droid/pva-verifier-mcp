@@ -1,11 +1,11 @@
 """Select and execute a request-specific plan. Saved ballots remain served separately."""
 from decimal import Decimal, DecimalException
-import os
 import re
 from threading import BoundedSemaphore
 
 from dynamic_workflow import DynamicBuildError, plan_dynamic, run_dynamic
 from portable_store import save_build
+from workers import model_configured
 
 _capacity = BoundedSemaphore(8)
 
@@ -51,7 +51,7 @@ def plan_request(brief):
     answer = _quick_answer(brief)
     if answer is not None:
         return _reply(answer)
-    if os.environ.get("BMA_PROVIDER") != "codex" and not (os.environ.get("BMA_MODEL") and os.environ.get("BMA_API_KEY")):
+    if not model_configured():
         return _reply("이 요청을 분석할 모델 연결이 필요합니다. 모델을 연결한 뒤 다시 실행해 주세요.", "clarify")
     return plan_dynamic(brief)
 

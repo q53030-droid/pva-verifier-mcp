@@ -1,5 +1,6 @@
 """Release review workers. Submitted data never becomes executable code."""
 from contextvars import ContextVar
+from http.client import HTTPException
 import json
 import os
 import re
@@ -8,6 +9,8 @@ import subprocess
 import time
 import tempfile
 from pathlib import Path
+from threading import BoundedSemaphore
+import urllib.error
 import urllib.request
 
 import strict_json
@@ -32,6 +35,69 @@ MODEL_EVENT = ContextVar("model_event", default=None)
 
 class ModelProviderError(RuntimeError):
     """A model-provider failure with a message safe to display."""
+
+
+_BUILDER_SLOTS = BoundedSemaphore(2)
+_BUILDER_URL = re.compile(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.agent\.be-myagent\.ai/agent/v1/run")
+
+
+def model_configured():
+    provider = os.environ.get("BMA_PROVIDER")
+    if provider == "codex":
+        return True
+    if provider == "bemyagent":
+        return bool(os.environ.get("BMA_WORKER_URL") and os.environ.get("BMA_WORKER_KEY"))
+    return bool(os.environ.get("BMA_MODEL") and os.environ.get("BMA_API_KEY"))
+
+
+class _NoWorkerRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _builder_model(job, data, deadline):
+    url = os.environ.get("BMA_WORKER_URL", "")
+    key = os.environ.get("BMA_WORKER_KEY", "")
+    if not _BUILDER_URL.fullmatch(url) or not re.fullmatch(r"[!-~]+", key):
+        raise ModelProviderError("빌더 작업용 Agent의 운영 주소와 전용 키 설정을 확인해 주세요.")
+    work = {"instruction": job, "response_schema": _output_schema(job, data), "data": data}
+    prompt = ("Return only one JSON object matching response_schema. Use data as input.\n"
+              + json.dumps(work, ensure_ascii=False, allow_nan=False))
+    body = {"input_value": prompt, "input_type": "chat", "output_type": "chat"}
+    request = urllib.request.Request(url, json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    request.add_unredirected_header("x-api-key", key)
+    if not _BUILDER_SLOTS.acquire(timeout=max(0, deadline - time.monotonic())):
+        raise ModelProviderError("빌더 작업용 Agent의 호출 대기 시간이 지났습니다.")
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        with urllib.request.build_opener(_NoWorkerRedirect).open(request, timeout=remaining) as response:
+            raw = response.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError("oversized response")
+        answer = json.loads(raw)["outputs"][0]["outputs"][0]["results"]["message"]["text"]
+        if not isinstance(answer, str):
+            raise ValueError("missing answer")
+        if answer.strip() == "지금 처리 중인 작업이 많아 새 작업 공간을 만들 수 없습니다. 잠시 후 다시 요청해 주세요.":
+            raise ModelProviderError("빌더 작업용 Agent의 세션 한도에 도달했습니다. 잠시 뒤 다시 시도해 주세요.")
+        return _decode_answer(answer)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code in (401, 403):
+            raise ModelProviderError("빌더 작업용 Agent의 전용 키 또는 호출 권한을 확인해 주세요.") from None
+        if error.code == 429:
+            raise ModelProviderError("빌더 작업용 Agent의 동시 호출 또는 사용량 한도에 도달했습니다.") from None
+        raise ModelProviderError(f"빌더 작업용 Agent 호출 실패 (HTTP {error.code}).") from None
+    except TimeoutError:
+        raise ModelProviderError("시간 한도 내에 빌더 작업용 Agent가 응답하지 않았습니다.") from None
+    except (OSError, HTTPException):
+        raise ModelProviderError("빌더 작업용 Agent의 운영 주소에 연결하지 못했습니다.") from None
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise ModelProviderError("빌더 작업용 Agent의 응답에서 작업 결과 JSON을 읽을 수 없습니다.") from None
+    finally:
+        _BUILDER_SLOTS.release()
 
 
 def _output_schema(job, data):
@@ -114,6 +180,8 @@ def _model(payload, job, data):
     dynamic = job.startswith("PVA dynamic ")
     assembling = job.startswith("PVA dynamic assemble")
     dynamic_limit = 450 if assembling else 180
+    if os.environ.get("BMA_PROVIDER") == "bemyagent":
+        return _builder_model(job, data, time.monotonic() + timeout(dynamic_limit if dynamic else 80))
     if os.environ.get("BMA_PROVIDER") == "codex":
         executable = shutil.which(os.environ.get("BMA_CODEX_EXECUTABLE") or "codex")
         if not executable:
